@@ -545,6 +545,13 @@ export class ApiServer {
       throw new UserError(400, "invalid secret decision");
     }
     if (p === "/api/requests" && method === "GET") return { items: b.agent().listRequests?.() ?? [] };
+    if (p === "/api/followups/cancel-all" && method === "POST") {
+      const body = await readJson(req);
+      if (body.conv !== undefined && typeof body.conv !== "string") throw new UserError(400, "invalid conv");
+      const agent = b.agent();
+      if (!agent.cancelAllFollowups) throw new HttpError(404, "follow-ups are not supported");
+      return agent.cancelAllFollowups(body.conv as string | undefined);
+    }
     if (p === "/api/followups" && method === "GET") return { items: b.agent().listFollowups?.() ?? [] };
     if ((m = /^\/api\/followups\/([A-Za-z0-9_-]{1,64})\/cancel$/.exec(p)) && method === "POST") {
       const agent = b.agent();

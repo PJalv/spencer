@@ -62,6 +62,7 @@ export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export class StubAgent implements AgentService {
   async previewChannel() { return undefined; }
+  async cancelAllFollowups(_conv?: string) { return { cancelled: 0 }; }
   core: CoreServices;
   peerChats: IncomingChat[] = [];
   outgoing: OutgoingChat[] = [];
