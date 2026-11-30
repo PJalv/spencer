@@ -16,6 +16,7 @@ export const S = {
   transfers: new Map(), // tid -> Transfer
   mcp: [], // McpServerStatus[]
   model: null, // ModelStatus: the model Spencer thinks with and the Copilot sign-in
+  secretRequests: new Map(),
   requests: new Map(), // id -> OwnerRequest (ask_owner approvals and "continue?" cards)
   followups: new Map(), // id -> Followup (reminders the agents scheduled on themselves)
   conversations: new Map(), // ch -> ConversationStatus (Conversations channels: my timer and the debate going on)
@@ -114,6 +115,7 @@ export function setState(st) {
   S.transfers = new Map((st.transfers ?? []).map((t) => [t.tid, t]));
   S.mcp = st.mcp ?? [];
   if (st.model) S.model = st.model;
+  S.secretRequests = new Map((st.secretRequests ?? []).map((r) => [r.id, r]));
   S.requests = new Map((st.requests ?? []).map((r) => [r.id, r]));
   S.followups = new Map((st.followups ?? []).map((f) => [f.id, f]));
   for (const ch of Object.keys(S.ack)) {
@@ -201,7 +203,7 @@ export function pendingRequests() {
 
 /** Everything waiting for the owner: pending requests plus transfers to approve or accept. */
 export function attentionCount() {
-  return pendingRequests().length + actionCount();
+  return pendingRequests().length + [...S.secretRequests.values()].filter(r => r.state === "pending").length + actionCount();
 }
 
 export function upsertChannel(c) {
@@ -513,3 +515,5 @@ export function typingIn(ch) {
   if (!entries.size) S.typing.delete(ch);
   return [...entries.keys()];
 }
+
+export function upsertSecretRequest(r) { S.secretRequests.set(r.id, r); emit("secretRequests"); }

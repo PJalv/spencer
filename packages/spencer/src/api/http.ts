@@ -525,6 +525,14 @@ export class ApiServer {
       return a.status === "done" ? { ...a, text: a.text.slice(0, 20_000) } : a;
     }
 
+    if ((m = /^\/api\/secret-requests\/([A-Za-z0-9_-]{1,64})$/.exec(p)) && method === "POST") {
+      const agent = b.agent();
+      if (!agent.decideSecretRequest) throw new HttpError(404, "secret requests are not supported");
+      const body = await readJson(req);
+      if (body.action === "decline") return agent.decideSecretRequest(m[1]!, { action: "decline" });
+      if (body.action === "save" && typeof body.secret === "string" && body.secret.length) return agent.decideSecretRequest(m[1]!, { action: "save", secret: body.secret });
+      throw new UserError(400, "invalid secret decision");
+    }
     if (p === "/api/requests" && method === "GET") return { items: b.agent().listRequests?.() ?? [] };
     if (p === "/api/followups" && method === "GET") return { items: b.agent().listFollowups?.() ?? [] };
     if ((m = /^\/api\/followups\/([A-Za-z0-9_-]{1,64})\/cancel$/.exec(p)) && method === "POST") {

@@ -13,6 +13,7 @@ import {
   upsertTransfer,
   upsertOwner,
   upsertRequest,
+  upsertSecretRequest,
   upsertFollowup,
   setConversation,
   setWorking,
@@ -351,6 +352,9 @@ function handleEvent(ev) {
     case "owner":
       if (ev.item?.id) upsertOwner(ev.item);
       break;
+    case "secret_request":
+      if (ev.request?.id) upsertSecretRequest(ev.request);
+      break;
     case "request": {
       const r = ev.request;
       if (!r?.id) break;
@@ -443,8 +447,8 @@ async function refresh(full) {
 
 // ---------------------------------------------------------------- boot
 
-for (const t of ["channels", "transfers", "relay", "mcp", "model", "working", "busy", "requests"]) on(t, queueSidebar);
-for (const t of ["transfers", "requests"]) on(t, syncTitle);
+for (const t of ["channels", "transfers", "relay", "mcp", "model", "working", "busy", "requests", "secretRequests"]) on(t, queueSidebar);
+for (const t of ["transfers", "requests", "secretRequests"]) on(t, syncTitle);
 
 // ---------------------------------------------------------------- keyboard
 

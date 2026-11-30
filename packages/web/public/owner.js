@@ -6,7 +6,7 @@ import { hashFor } from "./router.js";
 import { viewHeader, composer, SEND_HINT, stage, skeleton, trace, mark, activityNode, followupList } from "./common.js";
 import { markdown } from "./md.js";
 import { scrollKeeper } from "./scroll.js";
-import { requestCard } from "./requests.js";
+import { requestCard, secretRequestCard } from "./requests.js";
 import { createFilePicker } from "./draft-dom.js";
 import { hasDraftFile, uploadDraftBatch } from "./draft-batch.js";
 
@@ -715,7 +715,7 @@ export function ownerView(main) {
   };
 
   const renderLater = () =>
-    later.replaceChildren(...[setup(), continueBanner(), queueList(), followupList("owner", { compact: true, title: "Spencer will check back" })].filter(Boolean));
+    later.replaceChildren(...[...[...S.secretRequests.values()].filter(r => r.state === "pending").map(secretRequestCard), setup(), continueBanner(), queueList(), followupList("owner", { compact: true, title: "Spencer will check back" })].filter(Boolean));
   main.append(viewHeader([headMark, h("div.title-stack", null, h("h1", null, "Spencer"), sub)]), st.el, later, comp.form);
   renderLater();
 
@@ -835,6 +835,7 @@ export function ownerView(main) {
     on("busy", () => (render(), renderBusy(), renderLater(), syncBusyControls())),
     on("owner_queue", () => (renderLater(), syncBusyControls())),
     on("followups", renderLater),
+    on("secretRequests", renderLater),
     on("model", renderLater),
   ];
   return {

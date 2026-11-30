@@ -4,7 +4,7 @@ import { h, icon } from "./dom.js";
 import { api, attempt } from "./api.js";
 import { S, on, needsAction, pendingRequests, setTransfers } from "./state.js";
 import { viewHeader, emptyState } from "./common.js";
-import { requestCard } from "./requests.js";
+import { requestCard, secretRequestCard } from "./requests.js";
 import { transferCard } from "./transfers.js";
 
 export function inboxView(main) {
@@ -15,8 +15,9 @@ export function inboxView(main) {
     const pending = pendingRequests();
     const files = [...S.transfers.values()].filter(needsAction).sort((a, b) => a.createdAt - b.createdAt);
     const decided = [...S.requests.values()].filter((r) => r.state !== "pending").sort((a, b) => (b.decidedAt ?? b.createdAt) - (a.decidedAt ?? a.createdAt)).slice(0, 8);
-    const nodes = [];
-    if (!pending.length && !files.length) {
+    const secrets = [...S.secretRequests.values()].filter(r => r.state === "pending");
+    const nodes = secrets.map(secretRequestCard);
+    if (!pending.length && !files.length && !secrets.length) {
       nodes.push(
         emptyState({
           icon: "check",
@@ -38,6 +39,6 @@ export function inboxView(main) {
   };
   render();
   attempt(() => api.transfers()).then((r) => r && Array.isArray(r.items) && setTransfers(r.items));
-  const offs = [on("requests", render), on("transfers", render), on("channels", render)];
+  const offs = [on("requests", render), on("secretRequests", render), on("transfers", render), on("channels", render)];
   return { destroy: () => offs.forEach((f) => f()) };
 }

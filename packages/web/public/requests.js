@@ -2,7 +2,7 @@
 // The same card is used in the owner chat and in "Needs you".
 import { h, icon, linkify, timeShort, timeFull, relTime, avatar } from "./dom.js";
 import { api, attempt, toast } from "./api.js";
-import { S, upsertRequest } from "./state.js";
+import { S, upsertRequest, upsertSecretRequest } from "./state.js";
 
 /** Disclosure state of long decided request cards across transcript re-renders. */
 const openDecidedRequests = new Set();
@@ -120,4 +120,20 @@ function continueCard(r) {
     r.state === "pending" ? h("div.ask-chips", null, h("span.chip", { title: "Your Spencer answered automatically as many times as its budget allows since you last wrote here." }, icon("shield", 12), "Automatic reply limit reached")) : null,
     foot,
   );
+}
+
+export function secretRequestCard(r) {
+  const input = h("input", { type: "password", autocomplete: "off", spellcheck: "false", "aria-label": r.label });
+  const save = h("button.btn.primary", { type: "button" }, "Save securely");
+  const decline = h("button.btn", { type: "button" }, "Decline");
+  const decide = async (action) => {
+    const secret = input.value;
+    input.value = "";
+    save.disabled = decline.disabled = true;
+    const result = await attempt(() => api.decideSecretRequest(r.id, action === "save" ? { action, secret } : { action }));
+    if (result?.id) upsertSecretRequest(result); else save.disabled = decline.disabled = false;
+  };
+  save.addEventListener("click", () => decide("save"));
+  decline.addEventListener("click", () => decide("decline"));
+  return h("article.ask.pending", null, h("strong", null, r.label), h("p", null, r.reason), h("p.ask-hint", null, `Saved to a private 0600 temp file (auto-deleted after ${r.ttlMinutes} min). Never stored in chat history.`), input, h("div.ask-actions", null, decline, save));
 }

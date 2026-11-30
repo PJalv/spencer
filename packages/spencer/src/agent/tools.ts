@@ -22,6 +22,7 @@ import { escapeAttr, escapeBody, escapeBio, wrapPeerMessage } from "./untrusted.
 export const MAX_CHAT_TEXT = 16_000;
 
 export interface ToolDeps {
+  secrets?: import("./secrets.ts").SecretStore;
   core: CoreServices;
   /** Append an informational note to the owner conversation (never starts a run). */
   ownerNote(text: string, opts?: { untrusted?: boolean }): Promise<void>;
@@ -41,7 +42,7 @@ export interface ToolDeps {
   log?(msg: string): void;
 }
 
-export const OWNER_TOOL_NAMES = ["edit_bio", "update_work_brief", "list_work_brief", "read_peer_profile", "add_memoir_note", "list_peers", "send_message", "send_file", "list_transfers", "read_channel", "create_invite"];
+export const OWNER_TOOL_NAMES = ["request_secret", "delete_secret", "edit_bio", "update_work_brief", "list_work_brief", "read_peer_profile", "add_memoir_note", "list_peers", "send_message", "send_file", "list_transfers", "read_channel", "create_invite"];
 export const CHANNEL_TOOL_NAMES = ["record_memoir_note", "notify_owner", "ask_owner", "propose_file_send", "list_transfers"];
 export interface FollowupEventSpec {
   server: string;
@@ -129,6 +130,19 @@ function offlineNote(ch: Channel): string {
 export function ownerTools(deps: ToolDeps): ToolSpec[] {
   const { core } = deps;
   return [
+    {
+      name: "request_secret", description: "Ask the owner to securely supply a credential as a temporary file.",
+      parameters: schema({ label: { type: "string", maxLength: 120 }, reason: { type: "string", maxLength: 500 }, delivery: { type: "string", enum: ["file"], default: "file" }, ttl_minutes: { type: "number", minimum: 1, maximum: 1440, default: 30 } }, ["label", "reason"]),
+      async execute(args: { label: string; reason: string; delivery?: "file"; ttl_minutes?: number }, ctx) {
+        if (ctx.conversationKey !== "owner") return fail("owner conversation required");
+        if (!deps.secrets) return fail("secrets unavailable");
+        const ttlMinutes = args.ttl_minutes ?? 30;
+        if (typeof args.label !== "string" || !args.label || args.label.length > 120 || typeof args.reason !== "string" || !args.reason || args.reason.length > 500 || (args.delivery !== undefined && args.delivery !== "file") || !Number.isFinite(ttlMinutes) || ttlMinutes < 1 || ttlMinutes > 1440) return fail("invalid secret request");
+        const result = await deps.secrets.request({ label: args.label, reason: args.reason, delivery: "file", ttlMinutes }, ctx.signal);
+        return JSON.stringify({ ...result, note: result.status === "saved" ? "Pass this file to your command (e.g. sshpass -f, sudo -S < file, curl -K). Never print, echo, or copy its contents into chat, logs, or follow-up notes. Call delete_secret when done." : "The user declined (or cancelled). Do not ask for the secret in chat or another way; explain what is blocked and continue without it." });
+      },
+    },
+    { name: "delete_secret", description: "Delete a temporary secret file immediately.", parameters: schema({ id: str("Secret request id") }, ["id"]), async execute(args: { id: string }, ctx) { if (ctx.conversationKey !== "owner") return fail("owner conversation required"); if (!deps.secrets) return fail("secrets unavailable"); deps.secrets.deleteSecret(args.id); return JSON.stringify({ status: "deleted" }); } },
     {
       name: "edit_bio",
       description:
@@ -595,7 +609,7 @@ export function followupTools(deps: ToolDeps): ToolSpec[] {
         if (!Number.isFinite(minutes) || minutes < FOLLOWUP_MIN_MINUTES || minutes > FOLLOWUP_MAX_MINUTES) {
           return fail(`in_minutes must be between ${FOLLOWUP_MIN_MINUTES} and ${FOLLOWUP_MAX_MINUTES}`);
         }
-        const note = String(args.note ?? "").trim().slice(0, 4000);
+        const note = (deps.secrets?.redact(String(args.note ?? "")) ?? String(args.note ?? "")).trim().slice(0, 4000);
         if (!note) return fail("note is empty");
         let onEvent: FollowupEventSpec | undefined;
         if (args.on_event !== undefined) {

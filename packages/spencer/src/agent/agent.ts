@@ -1,3 +1,4 @@
+import { SecretStore } from "./secrets.ts";
 import { toolMatches } from "./tool-policy.ts";
 import { clipPeerBio } from "./untrusted.ts";
 /**
@@ -119,6 +120,7 @@ class AgentHttpError extends Error {
 }
 
 export class SpencerAgent implements AgentService {
+  private secrets: SecretStore;
   private core: CoreServices;
   private opts: AgentOptions;
   private log: (msg: string) => void;
@@ -167,6 +169,7 @@ export class SpencerAgent implements AgentService {
 
   constructor(core: CoreServices, opts: AgentOptions = {}) {
     this.core = core;
+    this.secrets = new SecretStore(core.dataDir, request => core.events.emit({ type: "secret_request", request }));
     this.opts = opts;
     this.log = opts.log ?? ((m) => console.error(`[agent] ${m}`));
     this.budget = new TurnBudget(core.db, opts.now);
@@ -202,6 +205,7 @@ export class SpencerAgent implements AgentService {
 
   async start(): Promise<void> {
     if (this.started) return;
+    this.secrets.open();
     this.started = true;
     const { db } = this.core;
     db.exec(`CREATE TABLE IF NOT EXISTS agent_pending_replies (
@@ -248,6 +252,7 @@ export class SpencerAgent implements AgentService {
     await models.init();
     this.runtime = new PiRuntime({
       file: join(this.core.dataDir, "pi.sqlite"),
+      redact: (text) => this.secrets.redact(text),
       db,
       models: () => models.models()!,
       model: () => models.ref(),
@@ -256,6 +261,7 @@ export class SpencerAgent implements AgentService {
     await this.runtime.open({ deferResume: true });
 
     const deps = {
+      secrets: this.secrets,
       core: this.core,
       ownerNote: (text: string, opts?: { untrusted?: boolean }) => this.ownerNote(text, opts),
       currentAsker: (ch: string) => this.currentAsker(ch),
@@ -316,6 +322,7 @@ export class SpencerAgent implements AgentService {
   async stop(): Promise<void> {
     if (!this.started || this.stopping) return;
     this.stopping = true;
+    this.secrets.stop();
     this.models?.stop();
     for (const t of this.watchRetryTimers.values()) clearTimeout(t);
     this.watchRetryTimers.clear();
@@ -555,7 +562,7 @@ export class SpencerAgent implements AgentService {
         secrets.push(...url.searchParams.values(), url.username, url.password);
       } catch { /* Invalid URLs are handled by discovery. */ }
     }
-    let text = raw;
+    let text = this.secrets.redact(raw);
     for (const secret of secrets.filter(Boolean)) {
       for (const token of [secret, ...secret.split(/\s+/).filter((v) => v.length >= 6)]) {
         text = text.split(token).join("[redacted]");
@@ -882,6 +889,7 @@ export class SpencerAgent implements AgentService {
       "  owner's approval in the UI.",
       "- read_channel: read recent messages of a channel.",
       "- create_invite: create a channel and its invite link for your owner to share.",
+      "- Always use request_secret when a password, sudo password, API token, or other credential is needed. Never ask the owner to paste secrets into chat or print or copy secrets into chat or follow-up notes.",
       "- schedule_followup / cancel_followup: reminders you set for yourself. Use them whenever you say you will get back",
       "  to someone: a task that takes a while (e.g. a T3 Code thread), a result to check later, or an answer you are waiting",
       "  for (on_reply_from wakes you as soon as that channel's peer writes; send_message with await_reply does the same).",
@@ -1607,7 +1615,7 @@ export class SpencerAgent implements AgentService {
 
   private auditPreview(text: string): string {
     // Apply generic credential redaction even when no MCP server is configured.
-    let preview = text;
+    let preview = this.secrets.redact(text);
     for (const config of Object.values(this.core.config().mcpServers ?? {})) preview = formatMcpError(preview, config);
     preview = formatMcpError(preview, { command: "" });
     return preview.slice(0, 400);
@@ -2339,6 +2347,7 @@ export class SpencerAgent implements AgentService {
   }
 
   async ownerNote(text: string, opts: { untrusted?: boolean } = {}): Promise<void> {
+    text = this.secrets.redact(text);
     // The owner watch emits the `owner` event once the write is committed.
     if (!opts.untrusted) {
       await this.rt().appendNote(OWNER_KEY, { kind: "spencer.note", data: { text, ts: Date.now() }, modelText: `[note] ${text}` });
@@ -2468,6 +2477,9 @@ export class SpencerAgent implements AgentService {
   private requestRow(id: string): RequestRow | undefined {
     return this.core.db.prepare("SELECT * FROM agent_owner_requests WHERE id = ?").get(id) as RequestRow | undefined;
   }
+
+  listSecretRequests() { return this.secrets.list(); }
+  decideSecretRequest(id: string, input: import("../contracts.ts").SecretDecision) { return this.secrets.decide(id, input); }
 
   listRequests(): OwnerRequest[] {
     const rows = this.core.db
