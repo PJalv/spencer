@@ -66,6 +66,8 @@ export class StubAgent implements AgentService {
   peerChats: IncomingChat[] = [];
   outgoing: OutgoingChat[] = [];
   ownerSends: string[] = [];
+  ownerResets: (boolean | undefined)[] = [];
+  async resetOwnerContext(opts?: { cancelFollowups?: boolean }) { this.ownerResets.push(opts?.cancelFollowups); }
   ownerSendOptions: ({ requestId?: string; attachments?: { id: string; name: string; size: number; path: string }[] } | undefined)[] = [];
   notes: string[] = [];
   noteOptions: ({ untrusted?: boolean } | undefined)[] = [];

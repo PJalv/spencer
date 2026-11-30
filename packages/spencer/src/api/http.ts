@@ -491,6 +491,15 @@ export class ApiServer {
       }
     }
 
+    if (p === "/api/owner/reset" && method === "POST") {
+      const body = await readJson(req);
+      if (body.cancelFollowups !== undefined && typeof body.cancelFollowups !== "boolean") throw new HttpError(400, "invalid cancelFollowups");
+      const agent = b.agent();
+      if (!agent.resetOwnerContext) throw new HttpError(404, "not supported");
+      await agent.resetOwnerContext({ cancelFollowups: body.cancelFollowups as boolean | undefined });
+      return { ok: true };
+    }
+
     if (p === "/api/owner/stop" && method === "POST") {
       const agent = b.agent();
       if (!agent.ownerStop) throw new HttpError(404, "not supported");

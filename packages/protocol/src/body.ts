@@ -85,7 +85,9 @@ export const LINK_BODY_TYPES = new Set(["link_offer", "link_answer", "link_close
 export function isLinkBody(b: Body): b is LinkBody { return LINK_BODY_TYPES.has(b.type); }
 
 export type TypingBody = { type: "typing"; active: boolean };
-export type Body = HelloBody | ChatBody | FileBody | StatusBody | TypingBody | LinkBody;
+export type ContextResetProposeBody = { type: "context_reset_propose"; proposalId: string; reason?: string };
+export type ContextResetDecideBody = { type: "context_reset_decide"; proposalId: string; accepted: boolean };
+export type Body = HelloBody | ChatBody | FileBody | StatusBody | TypingBody | LinkBody | ContextResetProposeBody | ContextResetDecideBody;
 
 export const FILE_BODY_TYPES = new Set([
   "file_offer",
@@ -121,6 +123,12 @@ export function parseBody(raw: unknown): Body | null {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
   const b = raw as Record<string, unknown>;
   switch (b.type) {
+    case "context_reset_propose":
+      if (typeof b.proposalId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(b.proposalId) || (b.reason !== undefined && !isStr(b.reason, 500))) return null;
+      return { type: b.type, proposalId: b.proposalId, ...(b.reason !== undefined ? { reason: b.reason as string } : {}) };
+    case "context_reset_decide":
+      if (typeof b.proposalId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(b.proposalId) || typeof b.accepted !== "boolean") return null;
+      return { type: b.type, proposalId: b.proposalId, accepted: b.accepted };
     case "typing":
       return typeof b.active === "boolean" ? { type: "typing", active: b.active } : null;
     case "hello":

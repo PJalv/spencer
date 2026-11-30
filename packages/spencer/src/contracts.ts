@@ -293,6 +293,7 @@ export type DaemonEvent =
   | { type: "channel_removed"; ch: string }
   | { type: "message"; ch: string; message: ChannelMessage }
   | { type: "transfer"; transfer: Transfer }
+  | { type: "owner_reset" }
   | { type: "owner"; item: OwnerItem }
   | { type: "owner_busy"; busy: boolean }
   | { type: "owner_queue"; queue: OwnerQueuedItem[]; canContinue?: boolean; lastFailure?: { reason: string; detail?: string } }
@@ -512,6 +513,7 @@ export interface AgentService {
   onPeerChat(msg: IncomingChat): Promise<{ note?: string }>;
   /** We sent a chat in a channel (owner typed it, or the owner agent sent it): record as channel context. */
   onOutgoingChat(msg: OutgoingChat): Promise<void>;
+  resetOwnerContext?(opts?: { cancelFollowups?: boolean }): Promise<void>;
   ownerSend(text: string, opts?: { requestId?: string; attachments?: (OwnerAttachment & { path: string })[]; mode?: "steer" | "followUp" }): Promise<{ submissionId: string }>;
   /** The answer to one owner submission, waiting at most `waitMs`; "pending" when it is not ready yet. */
   ownerAnswer?(submissionId: string, waitMs: number, signal?: AbortSignal): Promise<OwnerAnswer>;

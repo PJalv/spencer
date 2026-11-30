@@ -72,6 +72,11 @@ test("http api: guards, state, owner + channel messages, invites, events ws", as
       assert.deepEqual(reset.json().crashDisabled, {});
     } finally { A.daemon["s"].links = links; }
 
+    assert.deepEqual((await http(port, "POST", "/api/owner/reset", { headers: H, body: {} })).json(), { ok: true });
+    assert.equal((await http(port, "POST", "/api/owner/reset", { headers: H, body: { cancelFollowups: false } })).status, 200);
+    assert.equal((await http(port, "POST", "/api/owner/reset", { headers: H, body: { cancelFollowups: "no" } })).status, 400);
+    assert.deepEqual(A.agent().ownerResets, [undefined, false]);
+
     // --- state shape
     const st = (await http(port, "GET", "/api/state", { headers: H })).json();
     assert.deepEqual(Object.keys(st.me).sort(), ["fingerprint", "id", "name"]);
