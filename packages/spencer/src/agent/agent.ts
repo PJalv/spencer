@@ -722,6 +722,23 @@ export class SpencerAgent implements AgentService {
       instructions: config.instructions };
   }
 
+  async resetChannelContext(chId: string, _proposalId: string): Promise<void> {
+    const stop = await this.chWatches.get(chId);
+    this.chWatches.delete(chId);
+    await stop?.();
+    const key = channelKey(chId);
+    await this.rt().resetConversation(key);
+    this.configured.delete(key);
+    for (const row of this.followups.list().filter(r => r.conv === key && (r.state === "pending" || r.state === "fired"))) {
+      this.followups.finish(row.id, "cancelled", "channel context reset");
+      await this.stopStreamsForFollowup(row.id);
+    }
+    this.budget.humanSpoke(chId);
+    this.working.delete(chId);
+    const ch = this.core.getChannel(chId);
+    if (ch) await this.configureChannel(ch);
+  }
+
   private async configureChannel(ch: Channel): Promise<void> {
     const config = await this.channelConfiguration(ch);
     const key = channelKey(ch.id);

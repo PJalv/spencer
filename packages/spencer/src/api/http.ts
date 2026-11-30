@@ -5,7 +5,7 @@ import { extname, join, resolve, sep } from "node:path";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type WebSocket } from "ws";
-import type { AgentService, Channel, ChannelMessage, CoreServices, OwnerAttachment, TransferService } from "../contracts.ts";
+import type { AgentService, Channel, ChannelMessage, ContextResetProposal, CoreServices, OwnerAttachment, TransferService } from "../contracts.ts";
 import { OWNER_ATTACHMENT_MAX_FILES, OwnerAttachmentStore, OwnerSendConflict } from "./owner-attachments.ts";
 import type { EventBus } from "../events.ts";
 import { UserError } from "../channels.ts";
@@ -26,6 +26,8 @@ export interface ApiBackend {
   transfers(): TransferService;
   ownerAttachments: OwnerAttachmentStore;
   state(): unknown;
+  proposeContextReset(ch: string, reason?: string): Promise<ContextResetProposal>;
+  decideContextReset(ch: string, proposalId: string, accept: boolean): Promise<ContextResetProposal>;
   resetP2p?(ch?: string): unknown;
   channelMessages(ch: string, limit: number, before?: string, markRead?: boolean): ChannelMessage[];
   updateChannel(ch: string, patch: Record<string, unknown>): Channel;
@@ -650,6 +652,16 @@ export class ApiServer {
       const preview = await b.agent().previewChannel(m[1]);
       if (!preview) throw new HttpError(404, "unknown channel");
       return preview;
+    }
+
+    if ((m = /^\/api\/channels\/([A-Za-z0-9_-]{1,64})\/context-reset(?:\/([A-Za-z0-9_-]{1,64}))?$/.exec(p)) && method === "POST") {
+      const body = await readJson(req);
+      if (m[2]) {
+        if (typeof body.accept !== "boolean") throw new HttpError(400, "accept must be a boolean");
+        return b.decideContextReset(m[1], m[2], body.accept);
+      }
+      if (body.reason !== undefined && (typeof body.reason !== "string" || body.reason.length > 500)) throw new HttpError(400, "invalid reason");
+      return b.proposeContextReset(m[1], body.reason as string | undefined);
     }
 
     if ((m = /^\/api\/channels\/([A-Za-z0-9_-]{1,64})\/typing$/.exec(p)) && method === "POST") {

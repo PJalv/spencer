@@ -67,6 +67,7 @@ export class StubAgent implements AgentService {
   outgoing: OutgoingChat[] = [];
   ownerSends: string[] = [];
   ownerResets: (boolean | undefined)[] = [];
+  async resetChannelContext(_chId: string, _proposalId: string) {}
   async resetOwnerContext(opts?: { cancelFollowups?: boolean }) { this.ownerResets.push(opts?.cancelFollowups); }
   ownerSendOptions: ({ requestId?: string; attachments?: { id: string; name: string; size: number; path: string }[] } | undefined)[] = [];
   notes: string[] = [];

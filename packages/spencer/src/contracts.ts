@@ -84,6 +84,12 @@ export interface Channel {
  */
 export type MessageOrigin = "human" | "owner-agent" | "agent-reply" | "agent-followup" | "agent-conversation" | "peer" | "feature-hello";
 
+export interface ContextResetProposal {
+  proposalId: string; ch: string; proposerId: string; reason?: string;
+  state: "pending" | "applied" | "declined"; approvals: Record<string, boolean>;
+  createdAt: number; resolvedAt?: number;
+}
+
 export interface ChannelMessage {
   id: string;
   ch: string;
@@ -292,6 +298,7 @@ export type DaemonEvent =
   | { type: "channel"; channel: Channel }
   | { type: "channel_removed"; ch: string }
   | { type: "message"; ch: string; message: ChannelMessage }
+  | { type: "context_reset"; proposal: ContextResetProposal }
   | { type: "transfer"; transfer: Transfer }
   | { type: "owner_reset" }
   | { type: "owner"; item: OwnerItem }
@@ -513,6 +520,7 @@ export interface AgentService {
   onPeerChat(msg: IncomingChat): Promise<{ note?: string }>;
   /** We sent a chat in a channel (owner typed it, or the owner agent sent it): record as channel context. */
   onOutgoingChat(msg: OutgoingChat): Promise<void>;
+  resetChannelContext?(chId: string, proposalId: string): Promise<void>;
   resetOwnerContext?(opts?: { cancelFollowups?: boolean }): Promise<void>;
   ownerSend(text: string, opts?: { requestId?: string; attachments?: (OwnerAttachment & { path: string })[]; mode?: "steer" | "followUp" }): Promise<{ submissionId: string }>;
   /** The answer to one owner submission, waiting at most `waitMs`; "pending" when it is not ready yet. */
