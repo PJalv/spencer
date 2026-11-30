@@ -103,6 +103,7 @@ export interface AgentRuntime {
   open(): Promise<void>;
   close(): Promise<void>;
   ensureConversation(key: string): Promise<string>;
+  resetConversation(key: string): Promise<string>;
   configure(key: string, setup: ConversationSetup): Promise<void>;
   submitInput(key: string, input: InputSubmission): Promise<string>;
   appendNote(key: string, note: NoteInput): Promise<void>;
@@ -182,7 +183,7 @@ export class PiRuntime implements AgentRuntime {
     for (const row of db.prepare("SELECT key, conv_id FROM agent_conversations").all() as { key: string; conv_id: number }[]) {
       this.remember(row.key, row.conv_id as ConversationId);
     }
-    this.remember(OWNER_KEY, ROOT_CONVERSATION_ID);
+    if (!this.keyToConv.has(OWNER_KEY)) this.remember(OWNER_KEY, ROOT_CONVERSATION_ID);
     this.registry.install(this.extension);
     this.registry.install(CodingTools);
     // The transcript holds private conversations: owner-only. SQLite creates -wal/-shm with the main file's mode.
@@ -203,7 +204,7 @@ export class PiRuntime implements AgentRuntime {
         },
         // Only the owner conversation gets an execution environment (for the optional coding tools).
         env: ({ conversationId, cwd }) =>
-          conversationId === ROOT_CONVERSATION_ID ? new NodeExecutionEnv({ cwd: cwd ?? homedir() }) : undefined,
+          this.convToKey.get(conversationId as number) === OWNER_KEY ? new NodeExecutionEnv({ cwd: cwd ?? homedir() }) : undefined,
         onReport: (r) => this.log(`pi-durable ${r.kind}: ${errText(r.error)}`),
       },
       BACKGROUND_CONTEXT,
@@ -255,8 +256,23 @@ export class PiRuntime implements AgentRuntime {
     return String(await this.convId(key));
   }
 
+  async resetConversation(key: string): Promise<string> {
+    await this.abort(key);
+    const conv = await this.h().createConversation({ ownership: { kind: "ownerless" } }, BACKGROUND_CONTEXT);
+    this.opts.db.prepare("INSERT OR REPLACE INTO agent_conversations (key, conv_id, created_at) VALUES (?, ?, ?)").run(key, conv.id as number, Date.now());
+    const old = this.keyToConv.get(key);
+    if (old !== undefined) this.convToKey.delete(old as number);
+    this.keyToConv.delete(key);
+    this.allowed.delete(key);
+    if (this.keySpecs.delete(key)) this.reinstall();
+    this.busy.delete(key);
+    this.state.delete(key);
+    this.remember(key, conv.id);
+    return String(conv.id);
+  }
+
   private async convId(key: string): Promise<ConversationId> {
-    if (key === OWNER_KEY) return ROOT_CONVERSATION_ID;
+    if (key === OWNER_KEY) return this.keyToConv.get(key) ?? ROOT_CONVERSATION_ID;
     if (!key.startsWith("ch:")) throw new Error(`bad conversation key: ${key}`);
     const pending = this.ensuring.get(key);
     if (pending) return pending;

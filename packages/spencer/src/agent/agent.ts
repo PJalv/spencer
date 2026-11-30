@@ -289,19 +289,7 @@ export class SpencerAgent implements AgentService {
 
     await this.reconfigureAll();
     this.runtime.resume();
-    this.stopWatch = await this.runtime.watch(OWNER_KEY, {
-      onItems: (items) => {
-        for (const item of items) this.core.events.emit({ type: "owner", item });
-      },
-      onBusy: (busy) => this.core.events.emit({ type: "owner_busy", busy }),
-      onState: (state) =>
-        this.core.events.emit({
-          type: "owner_queue",
-          queue: state.queue,
-          ...(state.canContinue ? { canContinue: true } : {}),
-          ...(state.lastFailure ? { lastFailure: state.lastFailure } : {}),
-        }),
-    });
+    await this.watchOwner();
 
     // Resume replies a previous process left unfinished.
     const rows = db.prepare("SELECT * FROM agent_pending_replies WHERE state = 'pending' ORDER BY created_at").all() as unknown as PendingRow[];
@@ -649,6 +637,39 @@ export class SpencerAgent implements AgentService {
       this.audited.set(t.name, { inner: t, spec });
       return spec;
     });
+  }
+
+  private async watchOwner(): Promise<void> {
+    this.stopWatch = await this.rt().watch(OWNER_KEY, {
+      onItems: (items) => {
+        for (const item of items) this.core.events.emit({ type: "owner", item });
+      },
+      onBusy: (busy) => this.core.events.emit({ type: "owner_busy", busy }),
+      onState: (state) =>
+        this.core.events.emit({
+          type: "owner_queue",
+          queue: state.queue,
+          ...(state.canContinue ? { canContinue: true } : {}),
+          ...(state.lastFailure ? { lastFailure: state.lastFailure } : {}),
+        }),
+    });
+  }
+
+  async resetOwnerContext(opts?: { cancelFollowups?: boolean }): Promise<void> {
+    await this.stopWatch?.();
+    this.stopWatch = undefined;
+    await this.rt().resetConversation(OWNER_KEY);
+    this.configured.delete(OWNER_KEY);
+    if (opts?.cancelFollowups !== false) {
+      for (const row of this.followups.list().filter(r => r.conv === OWNER_KEY && (r.state === "pending" || r.state === "fired"))) {
+        this.followups.finish(row.id, "cancelled", "owner context reset");
+        await this.stopStreamsForFollowup(row.id);
+        if (row.state !== "fired") this.finishLinkedTask(row);
+      }
+    }
+    await this.configureOwner();
+    await this.watchOwner();
+    this.core.events.emit({ type: "owner_reset" });
   }
 
   private async configureOwner(): Promise<void> {

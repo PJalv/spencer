@@ -525,6 +525,9 @@ export class Daemon {
         }
         this.need("sql").run("DELETE FROM messages WHERE id = ?", msg.id);
         return;
+      case "context_reset_propose":
+      case "context_reset_decide":
+        return;
       default:
         if (isLinkBody(body)) return;
         if (body.to === this.need("me").id) await this.need("transfers").onBody(msg.ch, msg.from_id, body);

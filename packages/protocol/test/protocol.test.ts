@@ -233,3 +233,14 @@ test("parseBody validates typing", () => {
   assert.equal(parseBody({ type: "typing", active: 1 }), null);
   assert.equal(parseBody({ type: "typing" }), null);
 });
+
+ test("context reset control validation", () => {
+  assert.deepEqual(parseBody({ type: "context_reset_propose", proposalId: "abc-1", reason: "fresh" }), { type: "context_reset_propose", proposalId: "abc-1", reason: "fresh" });
+  assert.deepEqual(parseBody({ type: "context_reset_decide", proposalId: "x", accepted: false }), { type: "context_reset_decide", proposalId: "x", accepted: false });
+  for (const proposalId of ["", "a".repeat(65), "bad!"]) {
+    assert.equal(parseBody({ type: "context_reset_propose", proposalId }), null);
+    assert.equal(parseBody({ type: "context_reset_decide", proposalId, accepted: true }), null);
+  }
+  assert.equal(parseBody({ type: "context_reset_propose", proposalId: "x", reason: "x".repeat(501) }), null);
+  assert.equal(parseBody({ type: "context_reset_decide", proposalId: "x", accepted: "yes" }), null);
+});
