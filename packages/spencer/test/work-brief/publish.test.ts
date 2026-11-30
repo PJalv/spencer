@@ -38,7 +38,13 @@ test('publish rejects invalid visibility and unauthorized notifications before w
     const allowed = await post({key:'stable',summary:'public update',notifyChannel:standard.id});
     assert.equal(allowed.status,200,allowed.text);
     assert.equal(allowed.json().visibility,'public');
-    assert.ok(node.daemon.core.readChannel(standard.id,100).some(m=>m.text==='Title: public update'));
+    assert.equal(node.daemon.core.readChannel(standard.id,100).find(m=>m.text==='Title: public update')?.by,'agent');
+    const ui = await http(node.daemon.port, 'POST', `/api/channels/${standard.id}/messages`, {headers,body:{text:'UI message'}});
+    assert.equal(ui.status,200,ui.text);
+    assert.equal(node.daemon.core.readChannel(standard.id,100).find(m=>m.text==='UI message')?.by,'human');
+    const agent = await http(node.daemon.port, 'POST', `/api/channels/${standard.id}/messages`, {headers,body:{text:'Agent message',by:'agent'}});
+    assert.equal(agent.status,200,agent.text);
+    assert.equal(node.daemon.core.readChannel(standard.id,100).find(m=>m.text==='Agent message')?.by,'agent');
     const trusted = await post({key:'stable',summary:'trusted update',visibility:'trusted',notifyChannel:full.id});
     assert.equal(trusted.status,200,trusted.text);
   } finally { await node.daemon.stop(); await relay.close(); temp.cleanup(); }

@@ -185,7 +185,8 @@ test("agent: a full-trust channel gets every MCP tool; calls leave an audit note
     assert.equal(core.sent.at(-1)!.text, "done: echo: from bob");
     await waitFor(async () => (await agent.ownerTranscript(20)).some((i) => i.role === "note" && i.text.includes("mcp__echo__echo")));
     const note = (await agent.ownerTranscript(20)).find((i) => i.role === "note" && i.text.includes("mcp__echo__echo"))!;
-    assert.ok(note.untrusted);
+    assert.ok(!note.untrusted);
+    assert.doesNotMatch(note.text, /\(untrusted\)/);
     assert.match(note.text, /^Trusted \(full trust\): your Spencer called mcp__echo__echo/);
 
     // Back to standard: only the allow-listed tools (none).
