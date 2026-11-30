@@ -32,6 +32,15 @@ const SCRIPT = `
     } else { select(); }
   });
   function select(){ var r = document.createRange(); r.selectNodeContents(link); var s = getSelection(); s.removeAllRanges(); s.addRange(r); }
+  var command = document.getElementById("command");
+  var copyCommand = document.getElementById("copy-command");
+  command.textContent = "claude mcp add --transport stdio --env SPENCER_INVITE=" + "'" + location.href.replace(/'/g, "'\\\"'\\\"'") + "' spencer-peer -- spencer connect";
+  copyCommand.addEventListener("click", function(){
+    var selectCommand = function(){ var r = document.createRange(); r.selectNodeContents(command); var s = getSelection(); s.removeAllRanges(); s.addRange(r); };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(command.textContent).then(function(){ copyCommand.textContent = "Copied"; setTimeout(function(){ copyCommand.textContent = "Copy"; }, 1500); }, selectCommand);
+    } else { selectCommand(); }
+  });
 })();
 `.trim();
 
@@ -53,6 +62,9 @@ export const INVITE_PAGE_HTML = `<!doctype html>
 <p>Paste the whole link (including the part after <code>#</code>) into your Spencer's web UI &rarr; <strong>Join</strong>.</p>
 <div class="box"><code id="link"></code><button id="copy" type="button">Copy</button></div>
 <p class="muted">The secret part of the link after <code>#</code> stays in your browser. It is never sent to this server.</p>
+<h2>Or connect directly from Claude Code / Codex (no daemon needed)</h2>
+<div class="box"><code id="command"></code><button id="copy-command" type="button">Copy</button></div>
+<p class="muted">Offline messages wait on the relay for 14 days.</p>
 </main>
 <script>${SCRIPT}</script>
 </body>

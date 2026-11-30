@@ -1,5 +1,6 @@
 import { test, after, before } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -479,10 +480,18 @@ test("http: healthz, invite page, 404", async () => {
   const csp = p.headers.get("content-security-policy") ?? "";
   assert.match(csp, /default-src 'none'/);
   assert.match(csp, /script-src 'sha256-/);
+  assert.match(csp, /connect-src 'none'/);
   assert.equal(p.headers.get("referrer-policy"), "no-referrer");
   const html = await p.text();
   assert.match(html, /This is a Spencer invite/);
   assert.match(html, /location\.href/);
+  assert.match(html, /no daemon needed/);
+  for (const tag of ["script", "style"]) {
+    const content = html.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`))?.[1];
+    assert.ok(content);
+    const hash = createHash("sha256").update(content).digest("base64");
+    assert.ok(csp.includes(`${tag}-src 'sha256-${hash}'`));
+  }
   assert.doesNotMatch(html, /fetch\(|XMLHttpRequest|sendBeacon/);
 
   assert.equal((await fetch(`${shared.httpUrl}/i/short`)).status, 404);
