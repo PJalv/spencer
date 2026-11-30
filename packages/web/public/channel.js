@@ -316,6 +316,27 @@ function sendFileModal(c) {
   });
 }
 
+export function previewContent(p) {
+  const section = (title, content) => h("section", null, h("h3", null, title), content);
+  const list = (items) => items.length ? h("ul", null, items.map(x => h("li", null, x))) : h("p.hint", null, "None");
+  return h("div", null,
+    h("p.badge", null, p.trust === "full" ? "Full trust" : "Standard"),
+    section("Work Brief", h("div", null, list(p.workBrief.included.map(i => `${i.title}: ${i.summary}`)), h("p", null, `${p.workBrief.excludedCount} items hidden (${p.workBrief.excludedPrivateCount} private)`))),
+    section("Bio", h("p", null, p.bio || "None")),
+    section("Memoir rules", h("pre", null, p.rules || "None")),
+    h("p", null, `${p.memoirNotesCount} historical notes in context`),
+    section("MCP tools", list(p.tools.mcp)),
+    section("Denied MCP tools", list(p.tools.deniedMcp)),
+    section("Guardrails", list(p.tools.guardrails.map(r => `${r.toolPattern}: ${r.effect}${r.note ? ` — ${r.note}` : ""}`))),
+    h("details", null, h("summary", null, "System instructions"), h("pre", null, p.instructions)),
+  );
+}
+
+async function previewModal(c) {
+  const preview = await attempt(() => api.previewChannel(c.id));
+  if (preview) openModal({ title: `Preview as peer: ${channelTitle(c)}`, wide: true, body: previewContent(preview) });
+}
+
 function settingsModal(c) {
   const name = h("input.input", { type: "text", value: c.name, maxlength: "100" });
   const shareBio = h("input", { type: "checkbox", checked: c.shareBio !== false, role: "switch" });
@@ -486,7 +507,7 @@ function settingsModal(c) {
     title: `${channelTitle(c)} settings`,
     wide: true,
     body: [form, toolGuardrails("channel", c.id), leaveArea],
-    footer: [h("button.btn", { type: "button", on: { click: () => modal.close() } }, "Cancel"), saveBtn],
+    footer: [h("button.btn", { type: "button", on: { click: () => previewModal(c) } }, "Preview as peer"), h("button.btn", { type: "button", on: { click: () => modal.close() } }, "Cancel"), saveBtn],
   });
   renderTools();
   attempt(() => api.mcp()).then((r) => {

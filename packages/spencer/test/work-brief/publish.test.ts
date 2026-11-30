@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { SpencerAgent } from '../../src/agent/agent.ts';
 import { freePort, http, relayAt, startNode, tempDir } from '../core/helpers.ts';
 
 const invalidPublishBodies = [
@@ -12,7 +13,7 @@ const invalidPublishBodies = [
 
 test('publish rejects invalid visibility and unauthorized notifications before writing or sending', async () => {
   const temp = tempDir(); const relay = await relayAt(temp.dir);
-  const node = await startNode(join(temp.dir, 'node'), relay.url, 'Owner');
+  const node = await startNode(join(temp.dir, 'node'), relay.url, 'Owner', { agentFactory: core => new SpencerAgent(core, { log() {} }) });
   const headers = {'X-Spencer-Token':node.daemon.token};
   const post = (body: unknown) => http(node.daemon.port, 'POST', '/api/work-brief', {headers,body});
   try {
@@ -20,6 +21,16 @@ test('publish rejects invalid visibility and unauthorized notifications before w
     const full = (await node.daemon.core.createInvite('group','Full')).channel;
     const patched = await http(node.daemon.port, 'PATCH', `/api/channels/${full.id}`, {headers,body:{trust:'full'}});
     assert.equal(patched.status,200,patched.text);
+    for (const visibility of ['private', 'trusted', 'public']) await post({title: visibility, summary: 'preview', visibility});
+    const standardPreview = await http(node.daemon.port, 'GET', `/api/channels/${standard.id}/preview`, {headers});
+    const fullPreview = await http(node.daemon.port, 'GET', `/api/channels/${full.id}/preview`, {headers});
+    assert.equal(standardPreview.status, 200, standardPreview.text);
+    assert.deepEqual(standardPreview.json().workBrief.included.map((i: { visibility: string }) => i.visibility), ['public']);
+    assert.equal(standardPreview.json().workBrief.excludedCount, 2);
+    assert.equal(fullPreview.json().workBrief.included.length, 2);
+    assert.equal(fullPreview.json().workBrief.excludedPrivateCount, 1);
+    assert.equal((await http(node.daemon.port, 'GET', '/api/channels/missing/preview', {headers})).status, 404);
+    for (const item of node.daemon.core.workBrief!.list()) node.daemon.core.workBrief!.delete(item.id);
     const first = await post({key:'stable',title:'Title',summary:'safe',visibility:'public'});
     assert.equal(first.status,200,first.text);
     const original = first.json();

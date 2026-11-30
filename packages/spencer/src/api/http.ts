@@ -628,6 +628,13 @@ export class ApiServer {
     if (p === "/api/peers" && method === "GET") return { peers: b.core.listPeerDirectory() };
     if (p === "/api/channels" && method === "GET") return { items: b.core.listChannels() };
 
+    if ((m = /^\/api\/channels\/([A-Za-z0-9_-]{1,64})\/preview$/.exec(p)) && method === "GET") {
+      if (!b.core.getChannel(m[1])) throw new HttpError(404, "unknown channel");
+      const preview = await b.agent().previewChannel(m[1]);
+      if (!preview) throw new HttpError(404, "unknown channel");
+      return preview;
+    }
+
     if ((m = /^\/api\/channels\/([A-Za-z0-9_-]{1,64})\/typing$/.exec(p)) && method === "POST") {
       const ch = m[1];
       if (!b.core.getChannel(ch)) throw new HttpError(404, "unknown channel");

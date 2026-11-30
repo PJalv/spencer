@@ -87,6 +87,7 @@ export const api = {
   channelMessages: (ch, limit = 100, before, markRead = true) =>
     request("GET", `/api/channels/${enc(ch)}/messages?limit=${limit}${before !== undefined ? `&before=${enc(before)}` : ""}${markRead ? "" : "&markRead=false"}`),
   channelSend: (ch, text, mentions) => request("POST", `/api/channels/${enc(ch)}/messages`, mentions?.length ? { text, mentions } : { text }),
+  previewChannel: (ch) => request("GET", `/api/channels/${enc(ch)}/preview`),
   patchChannel: (ch, patch) => request("PATCH", `/api/channels/${enc(ch)}`, patch),
   leaveChannel: (ch) => request("DELETE", `/api/channels/${enc(ch)}`),
   createInvite: (kind, name, relay) => request("POST", "/api/invites", { kind, name, ...(relay ? { relay } : {}) }),

@@ -1,6 +1,6 @@
-import type { ToolPolicyStore } from "./agent/tool-policy.ts";
+import type { ToolPolicy, ToolPolicyStore } from "./agent/tool-policy.ts";
 import type { Memoir } from "./memoir.ts";
-import type { WorkBriefStore } from "./work-brief.ts";
+import type { WorkBriefItem, WorkBriefStore } from "./work-brief.ts";
 /**
  * Internal contracts between the parts of the Spencer daemon.
  *
@@ -483,8 +483,17 @@ export interface CoreServices {
   events: EventSink;
 }
 
+export interface ChannelPreview {
+  channelId: string; name: string; kind: Channel["kind"]; mode: Channel["mode"]; trust: Channel["trust"];
+  bio: string; workBrief: { allowedVisibilities: WorkBriefItem["visibility"][]; included: WorkBriefItem[]; excludedCount: number; excludedPrivateCount: number };
+  rules: string; memoirNotesCount: number;
+  tools: { builtIn: string[]; mcp: string[]; deniedMcp: string[]; guardrails: ToolPolicy[] };
+  instructions: string;
+}
+
 /** What the core calls on the agent layer. */
 export interface AgentService {
+  previewChannel(chId: string): Promise<ChannelPreview | undefined>;
   start(): Promise<void>;
   stop(): Promise<void>;
   /**

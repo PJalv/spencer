@@ -3941,3 +3941,8 @@ details[open] > summary > .icon:last-child,
   flex-wrap: wrap;
 }
 .tp-status { margin-left: auto; }
+
+.modal-body details pre, .modal-body section pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

@@ -371,6 +371,8 @@ export function ownerTools(deps: ToolDeps): ToolSpec[] {
           peer: t.peerName ?? t.peer,
           name: t.name,
           size: t.size,
+          sha256: t.sha256,
+          sha256Verified: t.state === "completed",
           state: t.state,
           initiatedBy: t.initiatedBy,
           createdAt: new Date(t.createdAt).toISOString(),
