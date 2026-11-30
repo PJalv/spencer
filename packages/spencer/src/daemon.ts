@@ -833,6 +833,7 @@ export class Daemon {
       ownerBusy: agent?.ownerBusy() ?? false,
       ownerRun: agent?.ownerRunState?.() ?? { busy: agent?.ownerBusy() ?? false, queue: [] },
       requests: agent?.listRequests?.() ?? [],
+      secretRequests: agent?.listSecretRequests?.() ?? [],
       followups: agent?.listFollowups?.() ?? [],
       model: agent?.modelStatus?.(),
     };

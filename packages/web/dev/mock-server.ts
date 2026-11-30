@@ -173,6 +173,7 @@ const ownerAttachments = new Map<string, { id: string; name: string; size: numbe
 const ownerUploads = new Map<string, { attachment: { id: string; name: string; size: number }; sha256: string }>();
 const ownerSends = new Map<string, { submissionId: string; text: string; attachments: string[] }>();
 const requests = new Map<string, OwnerRequest>();
+const secretRequests = new Map<string, import("../../spencer/src/contracts.ts").SecretRequest>();
 const followups = new Map<string, Followup>();
 /** Live working statuses (ch -> from -> event), replayed to a UI that connects mid-run. */
 const working = new Map<string, Extract<DaemonEvent, { type: "status" }>>();
@@ -842,6 +843,7 @@ async function api(req: IncomingMessage, url: URL): Promise<unknown> {
       ownerBusy,
       ownerRun: { busy: ownerBusy, queue: [] },
       requests: [...requests.values()].reverse(),
+      secretRequests: [...secretRequests.values()],
       followups: [...followups.values()],
       model,
       p2p: { mode: "files", available: true },
@@ -1254,6 +1256,17 @@ async function api(req: IncomingMessage, url: URL): Promise<unknown> {
       emit({ type: "followup", followup: f });
       return f;
     }
+  }
+  if (a === "secret-requests" && b && !c && method === "POST") {
+    const r = secretRequests.get(b);
+    if (!r) throw new HttpError(404, "unknown secret request");
+    if (r.state !== "pending") throw new HttpError(409, "request already decided");
+    const body = await readJson(req);
+    if (body.action !== "decline" && !(body.action === "save" && typeof body.secret === "string" && body.secret.length)) throw new HttpError(400, "invalid secret decision");
+    r.state = body.action === "save" ? "saved" : "declined";
+    r.decidedAt = now();
+    emit({ type: "secret_request", request: r });
+    return r;
   }
   if (a === "requests") {
     if (!b && method === "GET") return { items: [...requests.values()].reverse() };

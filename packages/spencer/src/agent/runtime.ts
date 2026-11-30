@@ -137,6 +137,7 @@ export interface PiRuntimeOptions {
   /** Model every conversation runs with; undefined = none configured (runs end `no_model`). */
   model: () => { provider: string; modelId: string } | undefined;
   log?: (msg: string) => void;
+  redact?: (text: string) => string;
 }
 
 export const OWNER_KEY = "owner";
@@ -362,7 +363,7 @@ export class PiRuntime implements AgentRuntime {
         }
         const out = await current.execute(args, { conversationKey: key, callId: api.callId, signal: context.abortSignal });
         const r = typeof out === "string" ? { text: out } : out;
-        return { output: [{ type: "text", text: r.text }], isError: r.isError === true };
+        return { output: [{ type: "text", text: key === "owner" ? (this.opts.redact?.(r.text) ?? r.text) : r.text }], isError: r.isError === true };
       },
     });
   }

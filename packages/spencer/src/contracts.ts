@@ -209,6 +209,13 @@ export interface OwnerRunState {
  * ran out (§7.2) and the channel is paused; approving refills the budget and answers the message that was waiting
  * (`msgId`), denying tells the peer the conversation is paused.
  */
+export interface SecretRequest {
+  id: string; label: string; reason: string; delivery: "file"; ttlMinutes: number;
+  state: "pending" | "saved" | "declined" | "cancelled";
+  createdAt: number; decidedAt?: number; expiresAt?: number;
+}
+export type SecretDecision = { action: "save"; secret: string } | { action: "decline" };
+
 export interface OwnerRequest {
   id: string;
   kind: "peer" | "continue";
@@ -290,6 +297,7 @@ export type DaemonEvent =
   | { type: "owner_busy"; busy: boolean }
   | { type: "owner_queue"; queue: OwnerQueuedItem[]; canContinue?: boolean; lastFailure?: { reason: string; detail?: string } }
   | { type: "request"; request: OwnerRequest }
+  | { type: "secret_request"; request: SecretRequest }
   | { type: "followup"; followup: Followup }
   /** A member's Spencer is working on a reply (`from` may be me). Ephemeral: not stored for the UI. */
   | { type: "status"; ch: string; from: string; replyTo: string; state: StatusState; activity?: string; ts: number }
@@ -527,6 +535,8 @@ export interface AgentService {
   /** Add, replace or (`undefined`) remove an MCP server while running. */
   setMcpServer?(name: string, config: McpServerConfig | undefined): Promise<void>;
   /** Owner requests (`ask_owner`), newest first. */
+  listSecretRequests?(): SecretRequest[];
+  decideSecretRequest?(id: string, input: SecretDecision): SecretRequest;
   listRequests?(): OwnerRequest[];
   /** Approve (the owner conversation carries it out) or deny a pending request. */
   decideRequest?(id: string, approve: boolean): Promise<OwnerRequest>;

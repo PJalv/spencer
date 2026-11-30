@@ -138,6 +138,7 @@ export const api = {
   soul: () => request("GET", "/api/soul"),
   setSoul: (text) => request("PUT", "/api/soul", { text }),
   cancelFollowup: (id) => request("POST", `/api/followups/${enc(id)}/cancel`),
+  decideSecretRequest: (id, body) => request("POST", `/api/secret-requests/${enc(id)}`, body),
   decideRequest: (id, approve) => request("POST", `/api/requests/${enc(id)}/${approve ? "approve" : "deny"}`),
   model: () => request("GET", "/api/model"),
   saveProviderAuth: (provider, opts = {}) => request("PUT", "/api/model/auth", { provider, ...opts }),
