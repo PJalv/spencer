@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { ToolPolicyStore } from "./agent/tool-policy.ts";
 import { Memoir } from "./memoir.ts";
 import { WorkBriefStore } from "./work-brief.ts";
@@ -31,6 +32,7 @@ import { spencerVersion } from "./version.ts";
 import type {
   AgentService,
   Channel,
+  ContextResetProposal,
   CoreServices,
   IncomingChat,
   MessageOrigin,
@@ -248,6 +250,7 @@ export class Daemon {
     const cfg = (s.cfg = loadMergedConfig(dir, this.opts.config));
     s.db = openDb(dir);
     const sql = (s.sql = new Sql(s.db));
+    s.db.exec(`CREATE TABLE IF NOT EXISTS context_resets (proposal_id TEXT PRIMARY KEY, ch TEXT NOT NULL, proposer_id TEXT NOT NULL, reason TEXT, state TEXT NOT NULL, approvals_json TEXT NOT NULL, created_at INTEGER NOT NULL, resolved_at INTEGER)`);
     const me = (s.me = loadOrCreateIdentity(dir));
     s.token = loadOrCreateToken(dir);
     const tuning = this.opts.tuning ?? {};
@@ -355,9 +358,11 @@ export class Daemon {
       transfers: () => this.need("transfers"),
       ownerAttachments: new OwnerAttachmentStore(this.need("db"), this.dataDir),
       state: () => this.apiState(),
+      proposeContextReset: (ch, reason) => this.proposeContextReset(ch, reason),
+      decideContextReset: (ch, id, accept) => this.decideContextReset(ch, id, accept),
       resetP2p: (ch) => { this.s.links?.clearCrashDisable(ch); return this.s.links?.status() ?? { ...getP2pAddonStatus(), active: 0, crashDisabled: {} }; },
       channelMessages: (ch, limit, before, markRead = true) => {
-        const items = channels.messages(ch, limit, before, ["chat", "hello"]);
+        const items = channels.messages(ch, limit, before, ["chat", "hello", "context_reset"]);
         if (markRead && !before) channels.markRead(ch);
         return items;
       },
@@ -525,9 +530,27 @@ export class Daemon {
         }
         this.need("sql").run("DELETE FROM messages WHERE id = ?", msg.id);
         return;
-      case "context_reset_propose":
-      case "context_reset_decide":
+      case "context_reset_propose": {
+        const existing = this.listContextResets().find(p => p.proposalId === body.proposalId);
+        if (!existing) {
+          const proposal: ContextResetProposal = { proposalId: body.proposalId, ch: msg.ch, proposerId: msg.from_id, ...(body.reason ? { reason: body.reason } : {}), state: "pending", approvals: { [msg.from_id]: true }, createdAt: msg.ts };
+          this.saveContextReset(proposal);
+          this.events.emit({ type: "context_reset", proposal });
+        }
+        this.need("sql").run("DELETE FROM messages WHERE id = ?", msg.id);
         return;
+      }
+      case "context_reset_decide": {
+        const proposal = this.listContextResets().find(p => p.proposalId === body.proposalId && p.ch === msg.ch);
+        if (proposal?.state === "pending" && proposal.approvals[msg.from_id] === undefined) {
+          proposal.approvals[msg.from_id] = body.accepted;
+          await this.resolveContextReset(proposal);
+          this.saveContextReset(proposal);
+          this.events.emit({ type: "context_reset", proposal });
+        }
+        this.need("sql").run("DELETE FROM messages WHERE id = ?", msg.id);
+        return;
+      }
       default:
         if (isLinkBody(body)) return;
         if (body.to === this.need("me").id) await this.need("transfers").onBody(msg.ch, msg.from_id, body);
@@ -812,6 +835,61 @@ export class Daemon {
     renameSync(tmp, file);
   }
 
+  listContextResets(): ContextResetProposal[] {
+    const rows = this.need("sql").all<{ proposal_id: string; ch: string; proposer_id: string; reason: string | null; state: ContextResetProposal["state"]; approvals_json: string; created_at: number; resolved_at: number | null }>("SELECT * FROM context_resets ORDER BY created_at DESC");
+    return rows.map(r => ({ proposalId: r.proposal_id, ch: r.ch, proposerId: r.proposer_id, ...(r.reason !== null ? { reason: r.reason } : {}), state: r.state, approvals: JSON.parse(r.approvals_json) as Record<string, boolean>, createdAt: r.created_at, ...(r.resolved_at !== null ? { resolvedAt: r.resolved_at } : {}) }));
+  }
+
+  private saveContextReset(p: ContextResetProposal): void {
+    this.need("sql").run("INSERT INTO context_resets (proposal_id, ch, proposer_id, reason, state, approvals_json, created_at, resolved_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(proposal_id) DO UPDATE SET state=excluded.state, approvals_json=excluded.approvals_json, resolved_at=excluded.resolved_at", p.proposalId, p.ch, p.proposerId, p.reason ?? null, p.state, JSON.stringify(p.approvals), p.createdAt, p.resolvedAt ?? null);
+  }
+
+  async proposeContextReset(ch: string, reason?: string): Promise<ContextResetProposal> {
+    const channel = this.need("channels").get(ch);
+    if (!channel) throw new UserError(404, "unknown channel");
+    if (!channel.members.some(m => m.id !== this.identity.id)) throw new UserError(400, "channel has no other members");
+    if (reason !== undefined && (typeof reason !== "string" || reason.length > 500)) throw new UserError(400, "invalid reason");
+    if (this.listContextResets().some(p => p.ch === ch && p.state === "pending")) throw new UserError(409, "reset already pending");
+    const proposal: ContextResetProposal = { proposalId: randomBytes(12).toString("base64url"), ch, proposerId: this.identity.id, ...(reason ? { reason } : {}), state: "pending", approvals: { [this.identity.id]: true }, createdAt: Date.now() };
+    this.saveContextReset(proposal);
+    this.outbox.enqueue(ch, { type: "context_reset_propose", proposalId: proposal.proposalId, ...(reason ? { reason } : {}) });
+    this.events.emit({ type: "context_reset", proposal });
+    return proposal;
+  }
+
+  async decideContextReset(ch: string, proposalId: string, accept: boolean): Promise<ContextResetProposal> {
+    const proposal = this.listContextResets().find(p => p.ch === ch && p.proposalId === proposalId);
+    if (!proposal) throw new UserError(404, "unknown proposal");
+    if (proposal.state !== "pending" || proposal.approvals[this.identity.id] !== undefined) throw new UserError(409, "proposal already decided");
+    proposal.approvals[this.identity.id] = accept;
+    this.outbox.enqueue(ch, { type: "context_reset_decide", proposalId, accepted: accept });
+    await this.resolveContextReset(proposal);
+    this.saveContextReset(proposal);
+    this.events.emit({ type: "context_reset", proposal });
+    return proposal;
+  }
+
+  private async resolveContextReset(proposal: ContextResetProposal): Promise<void> {
+    if (Object.values(proposal.approvals).includes(false)) proposal.state = "declined";
+    else {
+      const channel = this.need("channels").get(proposal.ch);
+      if (channel && channel.members.length > 1 && channel.members.every(m => proposal.approvals[m.id] === true)) {
+        await this.applyContextReset(proposal.ch, proposal);
+        proposal.state = "applied";
+      }
+    }
+    if (proposal.state !== "pending") proposal.resolvedAt = Date.now();
+  }
+
+  private async applyContextReset(ch: string, proposal: ContextResetProposal): Promise<void> {
+    await this.agent.resetChannelContext?.(ch, proposal.proposalId);
+    const id = `reset:${proposal.proposalId}`;
+    const now = Date.now();
+    this.need("sql").run("INSERT OR IGNORE INTO messages (id, ch, from_id, ts, type, body, mine, status, routed, created_at) VALUES (?, ?, ?, ?, 'context_reset', ?, 1, 'sent', 1, ?)", id, ch, this.identity.id, now, JSON.stringify({ type: "context_reset", text: "Context cleared by both sides", proposalId: proposal.proposalId }), now);
+    const message = this.need("channels").message(id);
+    if (message) this.events.emit({ type: "message", ch, message });
+  }
+
   apiState(): unknown {
     const cfg = this.need("cfg");
     const pool = this.need("pool");
@@ -829,6 +907,7 @@ export class Daemon {
       relay: { url: cfg.relay, connected: relays.length > 0 && relays.every((r) => r.connected) },
       relays,
       channels: channels.list(),
+      contextResets: this.listContextResets(),
       transfers: this.s.transfers?.list() ?? [],
       mcp: agent?.mcpStatus() ?? [],
       policy: cfg.policy,
