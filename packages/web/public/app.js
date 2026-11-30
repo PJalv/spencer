@@ -6,6 +6,7 @@ import {
   S,
   on,
   setState,
+  upsertContextReset, clearOwner, isViewing,
   upsertChannel,
   removeChannel,
   upsertMessage,
@@ -304,6 +305,16 @@ function syncTitle() {
 
 function handleEvent(ev) {
   switch (ev.type) {
+    case "context_reset": {
+      const p = ev.proposal;
+      if (p?.proposalId) {
+        upsertContextReset(p);
+        if (p.state === "pending" && S.me?.id && p.approvals?.[S.me.id] === undefined && !isViewing(p.ch))
+          toast("A channel wants to clear context", "attn", { action: { label: "Open", onClick: () => navigate({ name: "channel", ch: p.ch }) } });
+      }
+      break;
+    }
+    case "owner_reset": clearOwner(); break;
     case "memoir": emit("memoir", ev); refreshMemoirBadge(); break;
     case "bio":
     case "peer_bio": applyBioEvent(ev); refreshMemoirBadge(); break;
@@ -447,8 +458,8 @@ async function refresh(full) {
 
 // ---------------------------------------------------------------- boot
 
-for (const t of ["channels", "transfers", "relay", "mcp", "model", "working", "busy", "requests", "secretRequests"]) on(t, queueSidebar);
-for (const t of ["transfers", "requests", "secretRequests"]) on(t, syncTitle);
+for (const t of ["channels", "transfers", "relay", "mcp", "model", "working", "busy", "requests", "secretRequests", "contextResets"]) on(t, queueSidebar);
+for (const t of ["transfers", "requests", "secretRequests", "contextResets"]) on(t, syncTitle);
 
 // ---------------------------------------------------------------- keyboard
 

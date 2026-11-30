@@ -17,6 +17,7 @@ export const S = {
   mcp: [], // McpServerStatus[]
   model: null, // ModelStatus: the model Spencer thinks with and the Copilot sign-in
   secretRequests: new Map(),
+  contextResets: new Map(),
   requests: new Map(), // id -> OwnerRequest (ask_owner approvals and "continue?" cards)
   followups: new Map(), // id -> Followup (reminders the agents scheduled on themselves)
   conversations: new Map(), // ch -> ConversationStatus (Conversations channels: my timer and the debate going on)
@@ -116,6 +117,7 @@ export function setState(st) {
   S.mcp = st.mcp ?? [];
   if (st.model) S.model = st.model;
   S.secretRequests = new Map((st.secretRequests ?? []).map((r) => [r.id, r]));
+  S.contextResets = new Map((st.contextResets ?? []).map((p) => [p.proposalId, p]));
   S.requests = new Map((st.requests ?? []).map((r) => [r.id, r]));
   S.followups = new Map((st.followups ?? []).map((f) => [f.id, f]));
   for (const ch of Object.keys(S.ack)) {
@@ -134,6 +136,7 @@ export function setState(st) {
   emit("model");
   emit("owner");
   emit("requests");
+  emit("contextResets");
   emit("followups");
   if (experimentalChanged) emit("experimental");
 }
@@ -201,9 +204,22 @@ export function pendingRequests() {
   return [...S.requests.values()].filter((r) => r.state === "pending").sort((a, b) => a.createdAt - b.createdAt);
 }
 
+export function upsertContextReset(p) {
+  S.contextResets.set(p.proposalId, p);
+  emit("contextResets");
+  emit(`contextReset:${p.ch}`);
+}
+export function pendingContextReset(ch) {
+  return [...S.contextResets.values()].find((p) => p.ch === ch && p.state === "pending");
+}
+export function pendingContextResetsForMe() {
+  return S.me?.id ? [...S.contextResets.values()].filter((p) => p.state === "pending" && p.approvals?.[S.me.id] === undefined) : [];
+}
+export function clearOwner() { S.owner = []; emit("owner"); }
+
 /** Everything waiting for the owner: pending requests plus transfers to approve or accept. */
 export function attentionCount() {
-  return pendingRequests().length + [...S.secretRequests.values()].filter(r => r.state === "pending").length + actionCount();
+  return pendingContextResetsForMe().length + pendingRequests().length + [...S.secretRequests.values()].filter(r => r.state === "pending").length + actionCount();
 }
 
 export function upsertChannel(c) {
@@ -466,6 +482,7 @@ export function relaysDown() {
  */
 export function channelStatus(c) {
   if (!c) return { state: "unknown", text: "" };
+  if (pendingContextResetsForMe().some((p) => p.ch === c.id)) return { state: "waiting", text: "Wants to clear context", owes: true };
   const req = pendingRequests().find((r) => r.ch === c.id);
   if (req) return { state: "waiting", text: req.kind === "continue" ? "Paused: continue or stop?" : `Needs your yes for ${req.fromName ?? "a peer"}`, owes: true };
   const xfer = [...S.transfers.values()].filter((t) => t.ch === c.id && needsAction(t)).sort((a, b) => a.createdAt - b.createdAt)[0];

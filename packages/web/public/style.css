@@ -3946,3 +3946,8 @@ details[open] > summary > .icon:last-child,
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+.context-reset-banner { margin: 0.5rem 1rem; align-items: center; justify-content: space-between; gap: 0.75rem; }
+.context-reset-banner p { margin: 0.25rem 0 0; }
+.context-reset-banner button + button { margin-left: 0.5rem; }
+.context-reset-divider { justify-content: center; text-align: center; }

@@ -23,7 +23,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { join, normalize, extname, basename, sep } from "node:path";
 import { WebSocketServer, type WebSocket } from "ws";
-import type { Channel as BaseChannel, ChannelMember, ChannelMessage, Transfer as BaseTransfer, OwnerItem, OwnerRequest, McpServerStatus, DaemonEvent, Followup, ModelStatus, ConversationStatus } from "../../spencer/src/contracts.ts";
+import type { ContextResetProposal, Channel as BaseChannel, ChannelMember, ChannelMessage, Transfer as BaseTransfer, OwnerItem, OwnerRequest, McpServerStatus, DaemonEvent, Followup, ModelStatus, ConversationStatus } from "../../spencer/src/contracts.ts";
 
 type Channel = BaseChannel & { directLink?: "auto" | "off"; allowLocalAddresses?: boolean };
 type Transfer = BaseTransfer & { via?: "link" | "croc" };
@@ -169,6 +169,7 @@ const channels = new Map<string, Channel>();
 const messages = new Map<string, ChannelMessage[]>();
 const transfers = new Map<string, Transfer>();
 const owner: OwnerItem[] = [];
+const contextResets = new Map<string, ContextResetProposal>();
 const ownerAttachments = new Map<string, { id: string; name: string; size: number }>();
 const ownerUploads = new Map<string, { attachment: { id: string; name: string; size: number }; sha256: string }>();
 const ownerSends = new Map<string, { submissionId: string; text: string; attachments: string[] }>();
@@ -836,6 +837,7 @@ async function api(req: IncomingMessage, url: URL): Promise<unknown> {
       relay: { url: relay.url, connected: relays.every((r) => r.connected) },
       relays,
       channels: [...channels.values()],
+      contextResets: [...contextResets.values()],
       transfers: [...transfers.values()],
       mcp,
       policy,
@@ -849,6 +851,27 @@ async function api(req: IncomingMessage, url: URL): Promise<unknown> {
       p2p: { mode: "files", available: true },
       version: "0.3.2-dev",
     };
+  }
+  if (a === "channels" && b && c === "context-reset" && method === "POST") {
+    if (!channels.has(b)) throw new HttpError(404, "unknown channel");
+    const body = await readJson(req);
+    if (!d) {
+      if ([...contextResets.values()].some(p => p.ch === b && p.state === "pending")) throw new HttpError(409, "reset already pending");
+      const p: ContextResetProposal = { proposalId: b64u(9), ch: b, proposerId: me.id, ...(typeof body.reason === "string" && body.reason ? { reason: body.reason } : {}), state: "pending", approvals: { [me.id]: true }, createdAt: now() };
+      contextResets.set(p.proposalId, p); emit({ type: "context_reset", proposal: p }); return p;
+    }
+    const p = contextResets.get(d);
+    if (!p || p.ch !== b || p.state !== "pending") throw new HttpError(404, "unknown proposal");
+    if (typeof body.accept !== "boolean") throw new HttpError(400, "accept required");
+    p.approvals[me.id] = body.accept; p.state = body.accept ? "applied" : "declined"; p.resolvedAt = now();
+    emit({ type: "context_reset", proposal: p });
+    if (p.state === "applied") emitMsg(addMsg(b, me, { type: "context_reset", text: "Context cleared by both sides" }));
+    return p;
+  }
+  if (a === "owner" && b === "reset" && method === "POST") {
+    const body = await readJson(req); owner.length = 0;
+    if (body.cancelFollowups !== false) for (const f of followups.values()) if (f.conversation === "owner" && f.state === "pending") f.state = "cancelled";
+    emit({ type: "owner_reset" }); return { ok: true };
   }
   if (a === "owner" && b === "attachments" && c === "upload" && method === "POST") {
     const name = url.searchParams.get("name") ?? "";
