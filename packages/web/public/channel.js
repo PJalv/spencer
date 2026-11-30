@@ -4,7 +4,7 @@ import { groupMemoirSnippet } from "./memoir.js";
 import { peerCard, peerBioSnippet } from "./peers.js";
 import { h, icon, iconButton, richText, shortFp, timeShort, timeFull, autoGrow, hue, avatar, selfAvatar, youAvatar, personOf, clear, append, relTime } from "./dom.js";
 import { api, attempt, toast } from "./api.js";
-import { S, on, isConversation, setConversation, setMessages, upsertTransfer, upsertChannel, removeChannel, markRead, peers, channelTitle, allMcpTools, workingIn, workingOf, typingIn, presenceOf } from "./state.js";
+import { S, on, isConversation, setConversation, setMessages, upsertTransfer, upsertChannel, removeChannel, markRead, peers, channelTitle, allMcpTools, workingIn, workingOf, typingIn, presenceOf, memberName, pendingContextReset, upsertContextReset } from "./state.js";
 import { markdown } from "./md.js";
 import { joinModal } from "./invites.js";
 import { inviteLinks, suppressQuietNotice } from "./chat-polish.js";
@@ -111,6 +111,7 @@ function statusMark(m) {
 }
 
 function systemLine(c, m) {
+  if (m.type === "context_reset") return h("div.system-line.context-reset-divider", { id: `m-${m.id}` }, h("span", null, m.text || "Context cleared by both sides"), h("time", { datetime: new Date(m.ts).toISOString(), title: timeFull(m.ts) }, timeShort(m.ts)));
   const mem = c.members.find((x) => x.id === m.from);
   const name = m.mine ? (S.me?.name ?? "Your Spencer") : m.fromName || mem?.name || `${m.from.slice(0, 8)}…`;
   const fp = m.mine ? S.me?.fingerprint : mem?.fingerprint;
@@ -337,6 +338,17 @@ async function previewModal(c) {
   if (preview) openModal({ title: `Preview as peer: ${channelTitle(c)}`, wide: true, body: previewContent(preview) });
 }
 
+function resetModal(c) {
+  const reason = h("input.input", { type: "text", maxlength: "500" });
+  const submit = h("button.btn.primary", { type: "button", on: { click: async () => {
+    submit.disabled = true;
+    const p = await attempt(() => api.proposeContextReset(c.id, reason.value.trim()));
+    if (p) { upsertContextReset(p); modal.close(); toast("Context reset proposed", "info"); }
+    else submit.disabled = false;
+  } } }, "Propose clear context");
+  const modal = openModal({ title: "Clear context", body: [h("p", null, "Both sides must approve before context clears. This clears agent memory and pending channel follow-ups. Trust, Bio, Work Brief, and Memoir rules stay."), field("Reason (optional)", reason)], footer: [h("button.btn", { type: "button", on: { click: () => modal.close() } }, "Cancel"), submit] });
+}
+
 function settingsModal(c) {
   const name = h("input.input", { type: "text", value: c.name, maxlength: "100" });
   const shareBio = h("input", { type: "checkbox", checked: c.shareBio !== false, role: "switch" });
@@ -506,7 +518,7 @@ function settingsModal(c) {
   const modal = openModal({
     title: `${channelTitle(c)} settings`,
     wide: true,
-    body: [form, toolGuardrails("channel", c.id), leaveArea],
+    body: [form, toolGuardrails("channel", c.id), h("button.btn", { type: "button", disabled: !peers(c).length || !!pendingContextReset(c.id), on: { click: () => resetModal(c) } }, "Clear context"), leaveArea],
     footer: [h("button.btn", { type: "button", on: { click: () => previewModal(c) } }, "Preview as peer"), h("button.btn", { type: "button", on: { click: () => modal.close() } }, "Cancel"), saveBtn],
   });
   renderTools();
@@ -889,7 +901,18 @@ export function channelView(main, chId) {
   };
   comp.input.addEventListener("blur", stopTyping);
   comp.form.prepend(typingBar);
-  main.append(header, st.el, comp.form, members);
+  const resetBanner = h("div");
+  const renderReset = () => {
+    const p = pendingContextReset(chId);
+    if (!p) return resetBanner.replaceChildren();
+    const waiting = S.me?.id && p.approvals?.[S.me.id] === true;
+    const decide = async (accept) => { const result = await attempt(() => api.decideContextReset(chId, p.proposalId, accept)); if (result) upsertContextReset(result); };
+    resetBanner.replaceChildren(h("div.callout.info.context-reset-banner", null,
+      h("div", null, h("strong", null, waiting ? "Waiting for peer approval to clear context…" : `${memberName(getC(), p.proposerId) || "A peer"} wants to clear this channel's agent context`), p.reason ? h("p", null, p.reason) : null),
+      waiting || !S.me?.id ? null : h("div", null, h("button.btn.sm.primary", { type: "button", on: { click: () => decide(true) } }, "Approve"), h("button.btn.sm", { type: "button", on: { click: () => decide(false) } }, "Decline"))));
+  };
+  renderReset();
+  main.append(header, st.el, h("div", null, resetBanner, comp.form), members);
 
   const setMembersOpen = (open, remember = true) => {
     membersOpen = open;
@@ -1158,6 +1181,8 @@ export function channelView(main, chId) {
     if (workingIn(chId).length) renderWorking();
   }, 15_000);
   const offs = [
+    on(`contextReset:${chId}`, renderReset),
+    on("contextResets", renderReset),
     on("memoir", () => renderMembers()),
     on(`channel:${chId}`, onChannel),
     on(`messages:${chId}`, onMessages),

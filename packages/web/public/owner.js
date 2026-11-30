@@ -1,7 +1,8 @@
 // The owner's own conversation with their Spencer.
 import { h, icon, linkify, timeShort, timeFull, selfAvatar } from "./dom.js";
 import { api, attempt, toast } from "./api.js";
-import { S, on, setOwner } from "./state.js";
+import { S, on, setOwner, clearOwner } from "./state.js";
+import { openModal } from "./modal.js";
 import { hashFor } from "./router.js";
 import { viewHeader, composer, SEND_HINT, stage, skeleton, trace, mark, activityNode, followupList } from "./common.js";
 import { markdown } from "./md.js";
@@ -716,7 +717,17 @@ export function ownerView(main) {
 
   const renderLater = () =>
     later.replaceChildren(...[...[...S.secretRequests.values()].filter(r => r.state === "pending").map(secretRequestCard), setup(), continueBanner(), queueList(), followupList("owner", { compact: true, title: "Spencer will check back" })].filter(Boolean));
-  main.append(viewHeader([headMark, h("div.title-stack", null, h("h1", null, "Spencer"), sub)]), st.el, later, comp.form);
+  const startFresh = h("button.btn.sm", { type: "button", on: { click: () => {
+    const cancel = h("input", { type: "checkbox", checked: true });
+    const confirm = h("button.btn.primary", { type: "button", on: { click: async () => {
+      confirm.disabled = true;
+      const result = await attempt(() => api.resetOwner(cancel.checked));
+      if (result?.ok) { clearOwner(); modal.close(); toast("Started a fresh conversation", "info"); }
+      else confirm.disabled = false;
+    } } }, "Start fresh");
+    const modal = openModal({ title: "Start fresh", body: [h("p", null, "Start a fresh owner conversation. Bio, Work Brief, Memoir rules, channels, and MCP servers stay."), h("label", null, cancel, " Also cancel pending owner follow-ups")], footer: [h("button.btn", { type: "button", on: { click: () => modal.close() } }, "Cancel"), confirm] });
+  } } }, "Start fresh");
+  main.append(viewHeader([headMark, h("div.title-stack", null, h("h1", null, "Spencer"), sub)], [startFresh]), st.el, later, comp.form);
   renderLater();
 
   let seen = 0;

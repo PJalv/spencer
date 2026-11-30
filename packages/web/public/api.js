@@ -42,6 +42,9 @@ async function request(method, path, body) {
 const enc = encodeURIComponent;
 
 export const api = {
+  proposeContextReset: (ch, reason) => request("POST", `/api/channels/${enc(ch)}/context-reset`, reason ? { reason } : {}),
+  decideContextReset: (ch, proposalId, accept) => request("POST", `/api/channels/${enc(ch)}/context-reset/${enc(proposalId)}`, { accept }),
+  resetOwner: (cancelFollowups = true) => request("POST", "/api/owner/reset", { cancelFollowups }),
   typing: (ch, active) => { void request("POST", `/api/channels/${ch}/typing`, { active }).catch(() => {}); },
   workBrief: () => request("GET", "/api/work-brief"),
   addWorkBrief: item => request("POST", "/api/work-brief", item),
