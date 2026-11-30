@@ -88,13 +88,13 @@ test("watch_event replaces identical subscriptions before enforcing the pending 
   const h = await harness();
   try {
     h.core.cfg.policy.maxPendingFollowups = 1;
-    const args = { server: "t3code", event: "thread.run_settled", arguments: { threadIds: ["th-1"] }, title: "Watch thread", note: "context" };
+    const args = { server: "t3code", event: "thread.run_settled", arguments: { threadIds: ["th-1"], projectIds: ["p1"] }, title: "Watch thread", note: "context" };
     await h.tool("watch_event", args);
     const first = h.agent.listFollowups()[0]!;
     assert.equal(first.state, "pending");
     assert.match(h.requests.at(-1)!.systemPrompt, /Use watch_event/);
     assert.match(h.requests.at(-1)!.systemPrompt, /environmentId.*remote machine.s MCP server/);
-    await h.tool("watch_event", { ...args, title: "Updated" });
+    await h.tool("watch_event", { ...args, arguments: { projectIds: ["p1"], threadIds: ["th-1"] }, title: "Updated" });
     const rows = h.agent.listFollowups();
     assert.equal(rows.find(f => f.id === first.id)?.state, "cancelled");
     assert.equal(rows.filter(f => f.state === "pending").length, 1);
