@@ -265,6 +265,18 @@ export function emptyState({ icon: name, title, text, actions }) {
 export function followupList(where, opts = {}) {
   const items = pendingFollowups(where);
   if (!items.length) return null;
+  const clear = items.some((f) => f.state === "pending") ? h("button.btn.ghost.xs", { type: "button" }, "Clear all") : null;
+  clear?.addEventListener("click", async () => {
+    clear.disabled = true;
+    const res = await attempt(() => api.cancelAllFollowups(where === "owner" ? "owner" : `ch:${where}`));
+    if (res) {
+      for (const item of items) {
+        const f = S.followups.get(item.id);
+        if (f?.state === "pending") upsertFollowup({ ...f, state: "cancelled" });
+      }
+      toast(`Cleared ${res.cancelled} follow-up(s).`, "info");
+    } else clear.disabled = false;
+  });
   const row = (f) => {
     const cancel = h("button.btn.ghost.xs", { type: "button", title: "Cancel this follow-up" }, "Cancel");
     cancel.addEventListener("click", async () => {
@@ -281,6 +293,13 @@ export function followupList(where, opts = {}) {
         ? eventSubs.map((s) => `${s.server}:${s.event}${s.state && s.state !== "active" ? ` (${s.state})` : ""}`).join(", ")
         : `${eventSubs[0].server} (${eventSubs.length} events)`
       : null;
+    const note = String(f.note ?? "");
+    const newline = note.indexOf("\n");
+    const firstLine = newline < 0 ? note : note.slice(0, newline);
+    const rest = newline < 0 ? "" : note.slice(newline + 1);
+    const noteNode = rest || firstLine.length > 120
+      ? h("details.followup-details", null, h("summary.followup-note", null, firstLine.length > 120 ? `${firstLine.slice(0, 120)}…` : firstLine), h("p.followup-full", null, note))
+      : h("p.followup-note", null, firstLine);
     const when = f.state === "running"
       ? "now"
       : f.wakeOnReplyIn
@@ -292,14 +311,14 @@ export function followupList(where, opts = {}) {
       `li.followup${f.state === "running" ? ".running" : ""}`,
       null,
       icon("clock", 14),
-      h("div.followup-body", null, h("p.followup-note", null, f.note), h("span.followup-when", { title: new Date(f.dueAt).toLocaleString() }, f.state === "running" ? "Running now" : `Due ${when}`)),
+      h("div.followup-body", null, noteNode, h("span.followup-when", { title: new Date(f.dueAt).toLocaleString() }, f.state === "running" ? "Running now" : eventSummary ? `Watching ${eventSummary} · timeout ${relTime(f.dueAt)}` : `Due ${when}`)),
       f.state === "pending" ? cancel : null,
     );
   };
   return h(
     `section.followups${opts.compact ? ".compact" : ""}`,
     { "aria-label": "Scheduled follow-ups" },
-    h("h2", null, opts.title ?? "Will get back to you", h("span.count", null, String(items.length))),
+    h("div.followups-head", null, h("h2", null, opts.title ?? "Will get back to you", h("span.count", null, String(items.length))), clear),
     h("ul", null, items.map(row)),
   );
 }

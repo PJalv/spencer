@@ -140,6 +140,7 @@ export const api = {
   setExperimental: (enabled) => request("PUT", "/api/experimental", { enabled }),
   soul: () => request("GET", "/api/soul"),
   setSoul: (text) => request("PUT", "/api/soul", { text }),
+  cancelAllFollowups: (conv) => request("POST", "/api/followups/cancel-all", conv ? { conv } : {}),
   cancelFollowup: (id) => request("POST", `/api/followups/${enc(id)}/cancel`),
   decideSecretRequest: (id, body) => request("POST", `/api/secret-requests/${enc(id)}`, body),
   decideRequest: (id, approve) => request("POST", `/api/requests/${enc(id)}/${approve ? "approve" : "deny"}`),

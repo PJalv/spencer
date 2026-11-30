@@ -1271,6 +1271,17 @@ async function api(req: IncomingMessage, url: URL): Promise<unknown> {
   }
   if (a === "followups") {
     if (!b && method === "GET") return { items: [...followups.values()] };
+    if (b === "cancel-all" && !c && method === "POST") {
+      const body = await readJson(req);
+      let cancelled = 0;
+      for (const f of followups.values()) {
+        if (f.state !== "pending" || (body.conv && !(body.conv === "owner" ? f.conversation === "owner" : f.conversation === "channel" && body.conv === `ch:${f.ch}`))) continue;
+        f.state = "cancelled";
+        cancelled++;
+        emit({ type: "followup", followup: f });
+      }
+      return { cancelled };
+    }
     if (b && c === "cancel" && method === "POST") {
       const f = followups.get(b);
       if (!f) throw new HttpError(404, "unknown follow-up");
