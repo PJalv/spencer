@@ -1,4 +1,4 @@
-import { parsePolicies, validateScope, type ToolPolicy, type ToolPolicyScope } from "../../spencer/src/agent/tool-policy.ts";
+import { parsePolicies, validateScope, toolMatches, type ToolPolicy, type ToolPolicyScope } from "../../spencer/src/agent/tool-policy.ts";
 /**
  * Standalone dev server for the Spencer web UI.
  *
@@ -907,6 +907,21 @@ async function api(req: IncomingMessage, url: URL): Promise<unknown> {
   }
   if (a === "channels" && b) {
     const ch = getChannel(b);
+    if (c === "preview" && method === "GET") {
+      const allowed = ch.mode === "conversation" ? [] : ch.trust === "full" ? ["trusted", "public"] : ["public"];
+      const items = workBrief.list().filter(i => i.status !== "done");
+      const included = items.filter(i => allowed.includes(i.visibility));
+      const key = ch.kind === "group" ? `channel:${ch.id}` : `peer:${ch.members.find(m => !m.me)?.id}`;
+      const guardrails = [...(toolPolicies.get("global:*") ?? []), ...(toolPolicies.get(`channel:${ch.id}`) ?? [])];
+      const policies = [...guardrails, ...(ch.kind === "direct" ? toolPolicies.get(`peer:${ch.members.find(m => !m.me)?.id}`) ?? [] : [])];
+      const available = mcp.filter(s => s.status === "connected").flatMap(s => s.tools.filter(t => t.enabled).map(t => t.name));
+      const deniedMcp = available.filter(name => policies.some(p => p.effect === "deny" && toolMatches(p.toolPattern, name)));
+      const offered = available.filter(name => !deniedMcp.includes(name) && (ch.trust === "full" || ch.allowedMcpTools?.includes(name)));
+      return { channelId: ch.id, name: ch.name, kind: ch.kind, mode: ch.mode, trust: ch.trust, bio: ch.mode === "conversation" ? "" : bio,
+        workBrief: { allowedVisibilities: allowed, included, excludedCount: items.length - included.length, excludedPrivateCount: items.filter(i => i.visibility === "private").length },
+        rules: ch.mode === "conversation" ? "" : memoirRules.get(key) ?? "", memoirNotesCount: ch.mode === "conversation" ? 0 : (memoirNotes.get(key) ?? []).length,
+        tools: { builtIn: [], mcp: offered, deniedMcp, guardrails: policies }, instructions: "Mock channel instructions" };
+    }
     if (c === "conversation") {
       needExperimental();
       if (ch.mode !== "conversation") throw new HttpError(400, "not a Conversations channel");

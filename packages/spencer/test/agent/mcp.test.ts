@@ -145,6 +145,7 @@ test("agent: owner /tool calls an MCP tool end to end; channels get only allowed
     assert.deepEqual(items.at(-1), { ...items.at(-1)!, role: "assistant", text: "done: echo: hi" });
     assert.ok(items.some((i) => i.role === "tool" && i.toolName === "mcp__echo__echo" && i.text === "echo: hi"));
 
+    assert.deepEqual((await agent.previewChannel("chA"))!.tools.mcp, ["mcp__echo__echo"]);
     assert.deepEqual(await agent.agentRuntime!.offeredTools("ch:chA"), [...CHANNEL_TOOLS, "mcp__echo__echo"]);
     assert.deepEqual(await agent.agentRuntime!.offeredTools("ch:chB"), CHANNEL_TOOLS);
     await agent.onPeerChat(peerChat(core.getChannel("chB")!, "hello"));
@@ -177,6 +178,12 @@ test("agent: a full-trust channel gets every MCP tool; calls leave an audit note
   await agent.start();
   try {
     await agent.mcpSettled();
+    core.toolPolicies.replace({ scopeKind: "channel", scopeId: "chFull" }, [{ toolPattern: "mcp__echo__pid", effect: "deny" }]);
+    const preview = (await agent.previewChannel("chFull"))!;
+    assert.ok(preview.tools.mcp.includes("mcp__echo__echo"));
+    assert.ok(!preview.tools.mcp.includes("mcp__echo__pid"));
+    assert.ok(preview.tools.deniedMcp.includes("mcp__echo__pid"));
+    core.toolPolicies.replace({ scopeKind: "channel", scopeId: "chFull" }, []);
     const offered = await agent.agentRuntime!.offeredTools("ch:chFull");
     assert.deepEqual(offered.slice(0, CHANNEL_TOOLS.length), CHANNEL_TOOLS);
     assert.ok(offered.includes("mcp__echo__echo") && offered.includes("mcp__echo__pid"));

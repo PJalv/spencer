@@ -920,6 +920,13 @@ test("list_transfers includes ISO createdAt, updatedAt, and via", async () => {
     assert.equal(parsed[0]!.createdAt, "2026-11-21T14:00:00.000Z");
     assert.equal(parsed[0]!.updatedAt, "2026-11-21T14:05:30.000Z");
     assert.equal(parsed[0]!.via, "link");
+    assert.equal(parsed[0]!.sha256, "00");
+    assert.equal(parsed[0]!.sha256Verified, true);
+    const completed = core.listTransfers();
+    core.listTransfers = () => completed.map(t => ({ ...t, state: "receiving" }));
+    const pending = await tool.execute({}, { conversationKey: "owner", callId: "pending" });
+    assert.equal(JSON.parse(typeof pending === "string" ? pending : pending.text)[0].sha256Verified, false);
+    core.listTransfers = () => completed;
     assert.equal(parsed[0]!.path, "/private/quarantine/report.pdf");
     const scoped = await tool.execute({ channel: "chGroup" }, { conversationKey: "ch:chDirect", callId: "c2" });
     assert.equal(JSON.parse(typeof scoped === "string" ? scoped : scoped.text)[0].path, undefined);

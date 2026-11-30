@@ -64,7 +64,18 @@ test("work brief visibility is isolated in actual agent prompts", async () => {
     await agent.start();
     await agent.ownerSend('hello'); await agent.idle();
     for (const id of ['standard', 'full']) { await agent.onPeerChat(peerChat(core.getChannel(id)!, 'hello')); await agent.idle(); }
+    const standard = (await agent.previewChannel('standard'))!;
+    const full = (await agent.previewChannel('full'))!;
+    assert.deepEqual(standard.workBrief.included.map(i => i.visibility), ['public']);
+    assert.equal(standard.workBrief.excludedCount, 2);
+    assert.equal(standard.workBrief.excludedPrivateCount, 1);
+    assert.deepEqual(new Set(full.workBrief.included.map(i => i.visibility)), new Set(['trusted', 'public']));
+    assert.equal(full.workBrief.excludedCount, 1);
+    assert.ok(standard.instructions.includes('automatically verifies exact byte size and SHA-256'));
+    assert.ok(requests.filter(r => r.conversation === 'channel')[0]!.systemPrompt.includes(standard.instructions));
+    assert.ok(requests.filter(r => r.conversation === 'channel')[1]!.systemPrompt.includes(full.instructions));
     const owner = requests.find(r => r.conversation === 'owner')!.systemPrompt;
+    assert.ok(owner.includes('automatically verifies exact byte size and SHA-256'));
     const channelPrompts = requests.filter(r => r.conversation === 'channel').map(r => r.systemPrompt);
     for (const marker of ['marker-private', 'marker-trusted', 'marker-public']) assert.ok(owner.includes(marker));
     assert.ok(!channelPrompts[0]!.includes('marker-private') && !channelPrompts[0]!.includes('marker-trusted') && channelPrompts[0]!.includes('marker-public'));
