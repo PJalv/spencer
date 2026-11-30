@@ -14,6 +14,7 @@ import { spencerVersion } from "./version.ts";
 const SELF = isBinary() ? "spencer" : "node packages/spencer/src/main.ts";
 const USAGE = `usage: ${SELF} [--data-dir DIR] [--port N] [--name NAME] [--relay URL] [--no-open]
        ${SELF} service install|uninstall|status   (optional: start Spencer at login)
+       ${SELF} connect [invite] [--invite URL] [--name NAME] [--state-dir DIR]
        ${SELF} mcp t3        stdio MCP server: T3 Code threads, for Spencer (env T3_PROJECT, T3_BIN)
        ${SELF} mcp spencer   stdio MCP server: talk to this Spencer, for other agents (--data-dir, --port)
 
@@ -45,6 +46,8 @@ async function main(): Promise<void> {
     args = parseArgs({
       options: {
         "data-dir": { type: "string" },
+        "state-dir": { type: "string" },
+        invite: { type: "string" },
         port: { type: "string" },
         name: { type: "string" },
         relay: { type: "string" },
@@ -71,6 +74,11 @@ async function main(): Promise<void> {
     return;
   }
   const dataDir = resolve(opts["data-dir"] ?? defaultDataDir());
+  if (positionals[0] === "connect") {
+    const invite = opts.invite ?? positionals[1] ?? process.env.SPENCER_INVITE;
+    if (!invite || positionals.length > 2) throw new Error("usage: spencer connect [invite] [--invite URL] [--name NAME] [--state-dir DIR]");
+    return await (await import("./bridges/connect.ts")).runConnect(invite, opts.name, opts["state-dir"]);
+  }
   if (positionals[0] === "service") {
     process.exit(serviceCommand(positionals[1], dataDir, (m) => process.stdout.write(m)));
   }

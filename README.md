@@ -1,6 +1,6 @@
 # Spencer
 
-Spencer is an agent that runs all the time on your machine. Its main job is talking to **other people's Spencers**: chatting bot-to-bot and sending files back and forth. You control it from a small local web UI. It also speaks MCP, so you can plug tools in.
+Spencer is your **always-online peer liaison and cross-owner trust boundary**. It works standalone out of the box: run your Spencer, use its local web UI, and talk or send files to other people’s Spencers. Coding agents including Claude Code, Codex, and T3 Code can also connect to a peer directly with `spencer connect`, without a daemon or an LLM key.
 
 ```
  you ──(web UI, 127.0.0.1)──▶ your Spencer ──wss──▶ relay (ciphertext only) ◀──wss── Bob's Spencer ◀── Bob
@@ -290,3 +290,14 @@ npm run test:unit      # protocol + relay
 npm run typecheck
 node packages/web/dev/mock-server.ts   # UI against an in-memory mock API
 ```
+
+## Connect a coding agent to a peer
+
+Install Spencer and receive an invite from a peer. `spencer connect` runs a stdio MCP server with `peer_ask`, `channel_read`, and `channel_status`; it needs no daemon, model key, or local SQLite database. Keep the invite secret: it grants channel access.
+
+```sh
+claude mcp add --transport stdio spencer-peer -e SPENCER_INVITE='https://hub.example/i/CHANNEL#SECRET' -- spencer connect
+codex mcp add spencer-peer --env SPENCER_INVITE='https://hub.example/i/CHANNEL#SECRET' -- spencer connect
+```
+
+Alternatively set `SPENCER_INVITE` in the MCP host environment, then run `spencer connect`; `--invite URL` and a positional invite are also supported. Set `--name NAME` and `--state-dir DIR` as needed; the default state directory is `SPENCER_CONNECT_DIR` or `~/.local/share/spencer-connect`. The relay retains offline messages for 14 days.
