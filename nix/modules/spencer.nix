@@ -46,6 +46,7 @@ in
       wantedBy = [ "multi-user.target" ];
       after = [ "network-online.target" ];
       wants = [ "network-online.target" ];
+      path = [ pkgs.bash pkgs.coreutils pkgs.openssh pkgs.git ];
       environment = {
         SPENCER_DATA_DIR = cfg.dataDir;
         SPENCER_PORT = toString cfg.port;

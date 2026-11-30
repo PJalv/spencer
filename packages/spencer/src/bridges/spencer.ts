@@ -204,7 +204,7 @@ export function spencerTools(dataDir: string, fetchImpl: typeof fetch = fetch): 
       },
       run: async (a) => {
         const c = await channel(str(a, "channel", true));
-        const { id } = await api<{ id: string }>("POST", `/api/channels/${encodeURIComponent(c.id)}/messages`, { text: str(a, "text", true) });
+        const { id } = await api<{ id: string }>("POST", `/api/channels/${encodeURIComponent(c.id)}/messages`, { text: str(a, "text", true), by: "agent" });
         return `Posted in #${c.name} (message ${id}).`;
       },
     },

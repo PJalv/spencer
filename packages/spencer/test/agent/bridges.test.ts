@@ -93,6 +93,10 @@ test("spencer mcp spencer: channels, reading and asking go through the local API
           { id: "c1", kind: "group", name: "Platform", unread: 2, autoReply: true, members: [{ me: true, presence: "online" }, { name: "Max", me: false, presence: "online" }] },
         ],
       });
+    if (u.pathname === "/api/channels/c1/messages" && init.method === "POST") {
+      assert.equal(JSON.parse(String(init.body)).by, "agent");
+      return json({ id: "sent" });
+    }
     if (u.pathname === "/api/channels/c1/messages")
       return json({ items: [{ id: "m1", type: "chat", from: "x", fromName: "Max", mine: false, ts: 0, text: "hi", by: "agent", note: "not addressed" }] });
     if (u.pathname === "/api/owner/messages" && init.method === "POST") {
@@ -116,6 +120,7 @@ test("spencer mcp spencer: channels, reading and asking go through the local API
   const tools = Object.fromEntries(spencerTools(dir, fakeFetch).map((t) => [t.name, t]));
   try {
     assert.match(await tools.spencer_channels!.run({}), /- Platform \[c1\] group, 2 unread: Max \(online\)/);
+    await tools.spencer_post_channel!.run({ channel: "platform", text: "update" });
     assert.match(await tools.spencer_read_channel!.run({ channel: "platform" }), /Max: hi \(no reply: not addressed\)/);
     await assert.rejects(tools.spencer_read_channel!.run({ channel: "nope" }), /no channel "nope". Channels: Platform \(c1\)/);
     const [a1, a2] = await Promise.all([

@@ -85,7 +85,7 @@ test("watch cap, expiry and cancellation prevent rearming; schema init is idempo
   } finally { core.cleanup(); }
 });
 
-test("channel MCP outcomes and follow-up summaries are untrusted owner notes", async () => {
+test("full-trust MCP outcomes and follow-up summaries retain their respective trust labels", async () => {
   const fixture = fileURLToPath(new URL("./fixtures/echo-mcp-server.ts", import.meta.url));
   const core = makeCore({ config: { mcpServers: { echo: { command: process.execPath, args: [fixture], env: { AUDIT_SECRET: "private-audit-value" } } } } });
   const ch = core.getChannel("chDirect")!;
@@ -102,8 +102,8 @@ test("channel MCP outcomes and follow-up summaries are untrusted owner notes", a
     now += 61_000;
     await agent.followupTick(); await agent.idle();
     const notes = await agent.ownerTranscript(100);
-    assert.ok(notes.some((item) => item.untrusted && item.text.includes("result (untrusted)") && item.text.includes("echo: OUTCOME")));
-    const audit = notes.find((item) => item.text.includes("result (untrusted)"))!;
+    assert.ok(notes.some((item) => !item.untrusted && item.text.includes("result:") && item.text.includes("echo: OUTCOME")));
+    const audit = notes.find((item) => item.text.includes("result:"))!;
     assert.ok(!audit.text.includes("private-audit-value"));
     assert.ok(!audit.text.includes("another-secret"));
     assert.ok(audit.text.includes("[redacted]"));
