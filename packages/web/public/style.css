@@ -3437,14 +3437,10 @@ details[open] > summary > .icon:last-child,
   flex: 1;
   min-width: 0;
 }
-.followup-note {
-  margin: 0;
-  overflow-wrap: anywhere;
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
+.followups-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.followup-details { min-width: 0; }
+.followup-note { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.followup-full { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .followup-when {
   display: block;
   margin-top: 2px;

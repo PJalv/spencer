@@ -129,6 +129,7 @@ const BUILTIN_SUMMARY = {
   write: ["Wrote file", (n) => `Wrote ${n} files`],
   send_message: ["Sent message", (n) => `Sent ${n} messages`],
   send_file: ["Sent file", (n) => `Sent ${n} files`],
+  watch_event: ["Watched event", (n) => `Watched ${n} events`],
   schedule_followup: ["Scheduled follow-up", (n) => `Scheduled ${n} follow-ups`],
   cancel_followup: ["Cancelled follow-up", (n) => `Cancelled ${n} follow-ups`],
   list_peers: ["Checked peers", (n) => `Checked peers (${n})`],

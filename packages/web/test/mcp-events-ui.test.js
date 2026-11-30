@@ -81,8 +81,8 @@ test('event-backed follow-up lists show event trigger and non-reply untrusted no
   });
   const list = followupList('owner');
   assert.ok(list);
-  assert.match(list.textContent, /Due on t3code:thread\.run_settled, or /);
-  assert.match(list.textContent, /Due on t3code:thread\.run_settled \(revoked\), or /);
+  assert.match(list.textContent, /Watching t3code:thread\.run_settled · timeout /);
+  assert.match(list.textContent, /Watching t3code:thread\.run_settled \(revoked\) · timeout /);
 
   setOwner([
     { id: 'n1', role: 'note', text: 'MCP event reception for t3code stopped: authorization was revoked (403).', untrusted: true, ts: Date.now() },
