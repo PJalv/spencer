@@ -50,7 +50,8 @@ let
           --run 'export SPENCER_BIN="''${SPENCER_BIN:-$0}"' \
           --add-flags "--disable-warning=ExperimentalWarning" \
           --add-flags "${workspace}/lib/spencer/packages/spencer/src/main.ts" \
-          --prefix PATH : ${lib.makeBinPath [ croc ]}
+          --prefix PATH : ${lib.makeBinPath [ croc ]} \
+          --suffix PATH : ${lib.makeBinPath [ pkgs.bash pkgs.coreutils pkgs.openssh pkgs.git ]}
       '';
 
   # The relay is a single bundled file: tiny closure, suitable for a small VPS.
