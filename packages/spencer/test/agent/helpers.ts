@@ -22,7 +22,7 @@ import type {
 } from "../../src/contracts.ts";
 
 /** What a channel conversation is offered without MCP tools. */
-export const CHANNEL_TOOLS = ["record_memoir_note", "notify_owner", "ask_owner", "propose_file_send", "list_transfers", "schedule_followup", "cancel_followup"];
+export const CHANNEL_TOOLS = ["record_memoir_note", "notify_owner", "ask_owner", "propose_file_send", "list_transfers", "watch_event", "schedule_followup", "cancel_followup"];
 
 export const ME = { id: "me-id-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", name: "Alice's Spencer", fingerprint: "aaaa-aaaa-aaaa-aaaa-aaaa" };
 export const BOB = { id: "bob-id-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", name: "Bob's Spencer", fingerprint: "bbbb-bbbb-bbbb-bbbb-bbbb" };
@@ -88,6 +88,7 @@ export function makeCore(opts: { dir?: string; channels?: Channel[]; config?: Pa
   cfg.experimental = opts.config?.experimental ?? true;
   const channels = new Map<string, Channel>((opts.channels ?? [channel("chDirect", "direct", "Bob chat"), channel("chGroup", "group", "Team")]).map((c) => [c.id, c]));
   const byKey = new Map<string, string>();
+  const listeners = new Set<(event: import("../../src/contracts.ts").DaemonEvent) => void>();
   const core: StubCore = {
     memoir: new Memoir({db,dataDir:dir,peers:()=>[],channels:()=>[...channels.values()],events:{emit(){}},refresh() {}}),
     bio: () => ({ text: readBio(dir), maxChars: MAX_ABOUT, sharedChannels: [...channels.values()].filter((c) => c.shareBio).map(({ id, name, kind, trust }) => ({ id, name, kind, trust })) }),
@@ -155,7 +156,7 @@ export function makeCore(opts: { dir?: string; channels?: Channel[]; config?: Pa
       if (m) cfg.conversationModel = m;
       else delete cfg.conversationModel;
     },
-    events: { emit: (e) => core.emitted.push(e) },
+    events: { emit: (e) => { core.emitted.push(e); for (const listener of listeners) listener(e); }, subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; } },
     cleanup() {
       core.memoir.stop();
       try {

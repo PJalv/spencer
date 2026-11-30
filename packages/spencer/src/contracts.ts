@@ -330,6 +330,7 @@ export type DaemonEvent =
 
 export interface EventSink {
   emit(e: DaemonEvent): void;
+  subscribe?(listener: (e: DaemonEvent) => void): () => void;
 }
 
 // ---------------------------------------------------------------- core → xfer
@@ -554,6 +555,7 @@ export interface AgentService {
   listFollowups?(): Followup[];
   /** The owner cancels a pending follow-up. */
   cancelFollowup?(id: string): Followup;
+  cancelAllFollowups?(conv?: string): Promise<{ cancelled: number }>;
   /** Which model Spencer thinks with, and the sign-ins behind it. */
   modelStatus?(): ModelStatus | undefined;
   /** Latest model status. */

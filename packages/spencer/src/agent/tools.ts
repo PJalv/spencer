@@ -565,6 +565,24 @@ export function channelTools(deps: ToolDeps): ToolSpec[] {
 export function followupTools(deps: ToolDeps): ToolSpec[] {
   return [
     {
+      name: "watch_event",
+      description: "Watch a matching MCP event with a timeout. Subscribe narrowly and re-read authoritative state on wake.",
+      parameters: schema({ server: str("Configured HTTP MCP server"), event: str("Event name from events/list"), arguments: { type: "object" }, title: { type: "string", maxLength: 120 }, note: { type: "string", maxLength: 800 }, watch: { type: "boolean", default: true }, timeout_minutes: { type: "number", minimum: FOLLOWUP_MIN_MINUTES, maximum: FOLLOWUP_MAX_MINUTES, default: 60 } }, ["server", "event", "title"]),
+      async execute(args: { server: string; event: string; arguments?: unknown; title: string; note?: string; watch?: boolean; timeout_minutes?: number }, ctx) {
+        if (!deps.followups) return fail("follow-ups are not available");
+        if (typeof args.server !== "string" || !args.server.trim() || typeof args.event !== "string" || !args.event.trim()) return fail("server and event are required");
+        if (typeof args.title !== "string" || !args.title.trim() || args.title.length > 120 || /[\r\n]/.test(args.title)) return fail("title must be a single line of at most 120 characters");
+        if (args.note !== undefined && (typeof args.note !== "string" || args.note.length > 800)) return fail("note must be at most 800 characters");
+        if (args.watch !== undefined && typeof args.watch !== "boolean") return fail("watch must be a boolean");
+        if (args.arguments !== undefined && (args.arguments === null || typeof args.arguments !== "object" || Array.isArray(args.arguments) || ![Object.prototype, null].includes(Object.getPrototypeOf(args.arguments)))) return fail("arguments must be a plain object");
+        const minutes = args.timeout_minutes ?? 60;
+        if (typeof minutes !== "number" || !Number.isFinite(minutes) || minutes < FOLLOWUP_MIN_MINUTES || minutes > FOLLOWUP_MAX_MINUTES) return fail(`timeout_minutes must be between ${FOLLOWUP_MIN_MINUTES} and ${FOLLOWUP_MAX_MINUTES}`);
+        const text = [args.title.trim(), args.note?.trim()].filter(Boolean).join("\n");
+        const note = deps.secrets?.redact(text) ?? text;
+        return deps.followups.schedule(ctx.conversationKey, { inMinutes: minutes, note, watch: args.watch ?? true, onEvent: { server: args.server, events: [{ name: args.event, ...(args.arguments !== undefined ? { arguments: args.arguments as Record<string, unknown> } : {}) }] } });
+      },
+    },
+    {
       name: "schedule_followup",
       description:
         "Set a reminder for yourself, so you come back to a task without anyone writing first (\"I'll get back to you\"). " +
@@ -572,7 +590,7 @@ export function followupTools(deps: ToolDeps): ToolSpec[] {
         "to the channel as a new message (answer NO_REPLY if there is nothing to report yet; you may schedule another). " +
         "In your owner's conversation you act with your full tools and report with send_message. " +
         "on_reply_from (owner conversation only): fire as soon as a peer writes in that channel, or at in_minutes at the latest. " +
-        "Use it to wait for an answer to something you sent.",
+        "Use it to wait for an answer to something you sent. Use watch_event for MCP events; avoid polling timers when an event or automatic transfer notification applies.",
       parameters: schema(
         {
           in_minutes: { type: "number", minimum: FOLLOWUP_MIN_MINUTES, maximum: FOLLOWUP_MAX_MINUTES, description: "Minutes from now" },

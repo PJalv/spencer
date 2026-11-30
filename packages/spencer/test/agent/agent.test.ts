@@ -1482,3 +1482,33 @@ test("conversation model: requests for it go to its own registry; it can be set 
   );
   core.cleanup();
 });
+
+
+test("terminal transfer events add one note per state and wake channel follow-ups", async () => {
+  await withAgent(async ({ core, agent }) => {
+    await agent.ownerSend('/tool schedule_followup {"in_minutes":60,"note":"Check transfer","on_reply_from":"chDirect","watch":true}');
+    await agent.idle();
+    const transfer = { tid: "t1", ch: "chDirect", direction: "in" as const, peer: "peer", name: "report.txt", size: 42, sha256: "abc", state: "completed" as const, attempt: 1, initiatedBy: "owner" as const, createdAt: 1, updatedAt: 1, expiresAt: 2, path: "/tmp/report.txt" };
+    core.events.emit({ type: "transfer", transfer });
+    core.events.emit({ type: "transfer", transfer });
+    core.events.emit({ type: "transfer", transfer: { ...transfer, state: "failed", error: "network error" } });
+    core.events.emit({ type: "transfer", transfer: { ...transfer, state: "failed", error: "network error" } });
+    await waitFor(() => core.emitted.filter(e => e.type === "owner" && e.item.role === "note" && e.item.text.startsWith("Transfer ")).length === 2);
+    await waitFor(() => agent.listFollowups().some(f => (f.wakeCount ?? 0) > 0));
+    const notes = (await agent.ownerTranscript(30)).filter(i => i.role === "note" && i.text.startsWith("Transfer "));
+    assert.equal(notes.length, 2);
+    assert.ok(notes.some(n => n.text.includes("completed (42 bytes, sha256 abc, verified, saved to /tmp/report.txt)")));
+    assert.ok(notes.some(n => n.text.includes("failed: network error")));
+  });
+});
+
+test("cancelAllFollowups scopes cancellation and rejects malformed conversations", async () => {
+  await withAgent(async ({ agent }) => {
+    await agent.ownerSend('/tool schedule_followup {"in_minutes":60,"note":"owner"}');
+    await agent.idle();
+    assert.deepEqual(await agent.cancelAllFollowups("ch:chDirect"), { cancelled: 0 });
+    assert.deepEqual(await agent.cancelAllFollowups("owner"), { cancelled: 1 });
+    assert.deepEqual(await agent.cancelAllFollowups(), { cancelled: 0 });
+    await assert.rejects(agent.cancelAllFollowups("invalid"), /invalid conv/);
+  });
+});

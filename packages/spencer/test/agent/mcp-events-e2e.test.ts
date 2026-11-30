@@ -84,18 +84,23 @@ test("matching events wake the intended owner with redacted untrusted data and a
   } finally { await h.close(); }
 });
 
-test("event deduplication is per subscription, including redelivery after both watches rearm", async () => {
+test("watch_event replaces identical subscriptions before enforcing the pending limit", async () => {
   const h = await harness();
   try {
-    const a = await h.watch(); const b = await h.watch();
-    await waitFor(() => h.server.streamCount() === 2);
-    h.server.emit("thread.run_settled", { threadId: "th-1" }, { eventId: "evt-dup-1" });
-    await h.wakes(a, 1); await h.wakes(b, 1);
-    h.server.emit("thread.run_settled", { threadId: "th-1" }, { eventId: "evt-dup-1" });
-    await delay(120); await h.agent.idle();
-    assert.deepEqual(h.agent.listFollowups().map(f => f.wakeCount), [1, 1]);
-    assert.equal(h.requests.filter(isWake).length, 2);
-    assert.equal(h.reads.length, 2);
+    h.core.cfg.policy.maxPendingFollowups = 1;
+    const args = { server: "t3code", event: "thread.run_settled", arguments: { threadIds: ["th-1"] }, title: "Watch thread", note: "context" };
+    await h.tool("watch_event", args);
+    const first = h.agent.listFollowups()[0]!;
+    assert.equal(first.state, "pending");
+    assert.match(h.requests.at(-1)!.systemPrompt, /Use watch_event/);
+    assert.match(h.requests.at(-1)!.systemPrompt, /environmentId.*remote machine.s MCP server/);
+    await h.tool("watch_event", { ...args, title: "Updated" });
+    const rows = h.agent.listFollowups();
+    assert.equal(rows.find(f => f.id === first.id)?.state, "cancelled");
+    assert.equal(rows.filter(f => f.state === "pending").length, 1);
+    assert.match(h.requests.at(-1)!.text, /Replaced earlier watch/);
+    await h.tool("watch_event", { ...args, title: "" });
+    assert.match(h.requests.at(-1)!.text, /title must/);
   } finally { await h.close(); }
 });
 
