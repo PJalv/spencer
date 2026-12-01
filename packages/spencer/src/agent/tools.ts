@@ -177,8 +177,8 @@ export function ownerTools(deps: ToolDeps): ToolSpec[] {
       },
     },
     {
-      name: "update_work_brief", description: "Create or update a work brief item by stable key.",
-      parameters: schema({ key: str("Stable key"), title: str("Title"), summary: str("Summary"), visibility: { type: "string", enum: ["private", "trusted", "public"] }, status: { type: "string", enum: ["active", "blocked", "done"] }, project: str("Project"), source: str("Source") }, ["title", "summary"]),
+      name: "update_work_brief", description: "Create or update a work brief item by stable key. Keep summaries concise (max 2000 chars); never run bash or wc to count characters.",
+      parameters: schema({ key: str("Stable key"), title: { type: "string", maxLength: 160, description: "Title" }, summary: { type: "string", maxLength: 2000, description: "Concise summary (1 to 2000 chars)" }, visibility: { type: "string", enum: ["private", "trusted", "public"] }, status: { type: "string", enum: ["active", "blocked", "done"] }, project: str("Project"), source: str("Source") }, ["title", "summary"]),
       async execute(args: { key?: string; title: string; summary: string; visibility?: "private" | "trusted" | "public"; status?: "active" | "blocked" | "done"; project?: string; source?: string }, ctx) {
         if (ctx.conversationKey !== "owner") return fail("owner conversation required");
         try { if (!core.workBrief) return fail("work brief unavailable"); return JSON.stringify(core.workBrief.upsert(args)); } catch (e) { return fail((e as Error).message); }
@@ -266,6 +266,7 @@ export function ownerTools(deps: ToolDeps): ToolSpec[] {
           return {
             id: c.id,
             kind: c.kind,
+            mode: c.mode,
             name: c.name,
             autoReply: c.autoReply,
             members: c.members.map(m => {
@@ -294,12 +295,16 @@ export function ownerTools(deps: ToolDeps): ToolSpec[] {
           mention: { anyOf: [{ type: "string" }, { type: "array", items: { type: "string" } }], description: "Member(s) to mention (groups)" },
           final: { type: "boolean", description: "No answer expected: the other Spencer will not reply automatically" },
           await_reply: { type: "boolean", description: "Wake me when the peer answers (a follow-up with on_reply_from)" },
+          allow_conversation: { type: "boolean", description: "Required to send to a Conversations channel (mode: conversation); only set true if the owner explicitly asked to post there" },
         },
         ["channel", "text"],
       ),
-      async execute(args: { channel: string; text: string; mention?: string | string[]; final?: boolean; await_reply?: boolean }, ctx) {
+      async execute(args: { channel: string; text: string; mention?: string | string[]; final?: boolean; await_reply?: boolean; allow_conversation?: boolean }, ctx) {
         const ch = resolveChannel(core, args.channel);
         if (typeof ch === "string") return fail(ch);
+        if (ch.mode === "conversation" && args.allow_conversation !== true) {
+          return fail(`Channel "${ch.name}" is a Conversations channel (mode: conversation). Only send there if the owner explicitly asked, by passing allow_conversation: true.`);
+        }
         const text = String(args.text ?? "");
         if (!text.trim()) return fail("text is empty");
         if (text.length > MAX_CHAT_TEXT) return fail(`text is longer than ${MAX_CHAT_TEXT} characters`);

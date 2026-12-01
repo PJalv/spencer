@@ -760,6 +760,7 @@ export class Daemon {
       channelTransferNote: (ch, text, opts) => {
         this.s.agent?.channelNote?.(ch, text, opts).catch((e: Error) => this.log(`agent.channelNote: ${e.message}`));
       },
+      suppressCompletedOwnerNote: true,
       ownerNote: (text, opts) => {
         const a = this.s.agent;
         if (!a) {

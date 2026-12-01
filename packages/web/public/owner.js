@@ -203,10 +203,14 @@ const isCall = (item) => item.role === "tool" && item.text.startsWith("call ");
 function toSteps(items) {
   const steps = [];
   for (const it of items) {
-    const last = steps.at(-1);
-    if (isCall(it)) steps.push({ id: it.id, tool: it.toolName || "tool", args: it.text.slice(5), ts: it.ts });
-    else if (last && last.result === undefined && last.tool === (it.toolName || "tool")) Object.assign(last, { result: it.text, isError: !!it.isError, endTs: it.ts });
-    else steps.push({ id: it.id, tool: it.toolName || "tool", result: it.text, isError: !!it.isError, ts: it.ts });
+    const tool = it.toolName || "tool";
+    if (isCall(it)) {
+      steps.push({ id: it.id, tool, args: it.text.slice(5), ts: it.ts });
+      continue;
+    }
+    const pending = steps.find((s) => s.result === undefined && s.tool === tool);
+    if (pending) Object.assign(pending, { result: it.text, isError: !!it.isError, endTs: it.ts });
+    else steps.push({ id: it.id, tool, result: it.text, isError: !!it.isError, ts: it.ts });
   }
   return steps;
 }
