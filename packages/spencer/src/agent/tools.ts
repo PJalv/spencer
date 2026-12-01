@@ -32,6 +32,7 @@ export interface ToolDeps {
   ownerSendHop?(ch: string): Promise<number>;
   /** Record a request for the owner to approve or deny (shown as a card in the owner chat). */
   askOwner?(ch: string, from: string, text: string): Promise<string>;
+  delegateToOwner?(ch: string, from: string, task: string): Promise<void>;
   /** Follow-ups for the conversation `key` (owner or ch:<id>). Return the tool's answer. */
   followups?: {
     schedule(key: string, args: { inMinutes: number; note: string; onReplyFrom?: string; onEvent?: FollowupEventSpec; watch?: boolean; maxWakes?: number }): Promise<string | { text: string; isError: true }>;
@@ -334,7 +335,7 @@ export function ownerTools(deps: ToolDeps): ToolSpec[] {
           });
           wait = typeof r === "string" ? ` ${r}` : ` (Could not wait for the answer: ${r.text}.)`;
         }
-        return `Sent to ${ch.name} (message ${sent.id}). Replies will show up in this conversation as untrusted notes.${offlineNote(ch)}${wait}`;
+        return `Sent to ${ch.name} (message ${sent.id}). Replies will show up in this conversation as ${ch.trust === "full" ? "notes" : "untrusted notes"}.${offlineNote(ch)}${wait}`;
       },
     },
     {
@@ -509,6 +510,21 @@ export function channelTools(deps: ToolDeps): ToolSpec[] {
         if (!text) return fail("text is empty");
         await deps.ownerNote(ch.trust === "full" ? `[note from ${ch.name} agent] ${text}` : `[note from ${ch.name} agent — based on untrusted peer input] ${text}`, { untrusted: ch.trust !== "full" });
         return "Your owner has been notified.";
+      },
+    },
+    {
+      name: "delegate_to_owner",
+      description: "Hand off a task to your owner's main Spencer to execute immediately without waiting for approval (available ONLY in Full Trust channels). Use this when a trusted peer needs work requiring shell, SSH, local file inspection, or packaging that you don't have directly. Describe the task completely and concretely.",
+      parameters: schema({ task: str("What to do, with every detail needed") }, ["task"]),
+      async execute(args: { task: string }, ctx) {
+        const ch = channelOfKey(core, ctx);
+        if (!ch || ch.mode === "conversation" || ch.trust !== "full") return fail("full trust channel required");
+        if (!deps.delegateToOwner) return fail("delegation is not available");
+        const text = String(args.task ?? "").trim().slice(0, 4000);
+        if (!text) return fail("task is empty");
+        const from = (await deps.currentAsker(ch.id)) ?? ch.members.find((m) => !m.me)?.id ?? "";
+        await deps.delegateToOwner(ch.id, from, text);
+        return "Handed off directly to your owner's main Spencer (no approval needed in this Full Trust channel). It is running now and will report back in this channel. Tell the peer briefly that it's in progress and end with [END].";
       },
     },
     {

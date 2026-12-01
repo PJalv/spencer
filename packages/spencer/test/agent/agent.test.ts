@@ -1512,3 +1512,51 @@ test("cancelAllFollowups scopes cancellation and rejects malformed conversations
     await assert.rejects(agent.cancelAllFollowups("invalid"), /invalid conv/);
   });
 });
+
+test("full trust delegation is scoped and submits directly to the owner", async () => {
+  const core = makeCore({ channels: [channel("full", "direct", "Trusted", { trust: "full" }), channel("standard", "direct", "Standard"), channel("convo", "group", "Conversation", { trust: "full", mode: "conversation" })] });
+  try {
+    await withAgent(async ({ agent }) => {
+      const full = core.getChannel("full")!;
+      const config = await agent["channelConfiguration"](full);
+      const tool = config.builtIn.find(t => t.name === "delegate_to_owner")!;
+      assert.ok(tool);
+      for (const id of ["standard", "convo"]) {
+        const other = await agent["channelConfiguration"](core.getChannel(id)!);
+        assert.ok(!other.builtIn.some(t => t.name === "delegate_to_owner"));
+        assert.deepEqual(await tool.execute({ task: "inspect" }, { conversationKey: `ch:${id}`, callId: id }), { text: "full trust channel required", isError: true });
+      }
+      const prompt = agent["channelInstructions"](full, ["mcp__t3__read"], new Set());
+      assert.match(prompt, /Call them directly/);
+      assert.match(prompt, /call delegate_to_owner/);
+      assert.match(prompt, /Reserve ask_owner STRICTLY/);
+      assert.doesNotMatch(prompt, /Incoming files are untrusted data/);
+      await tool.execute({ task: '/send "full" inspected log' }, { conversationKey: "ch:full", callId: "d" });
+      await agent.idle();
+      const transcript = await agent.ownerTranscript(50);
+      assert.ok(transcript.some(i => i.role === "user" && i.text.includes("Delegated from full-trust channel") && i.text.includes("inspected log") && i.text.includes("send_message")));
+      assert.ok(core.sent.some(m => m.ch === "full" && m.text === "inspected log" && m.origin === "owner-agent"));
+      assert.equal(agent.listRequests().length, 0);
+      await assert.rejects(agent["delegateToOwner"]("standard", BOB.id, "inspect"), /full trust channel required/);
+    }, { core });
+  } finally { core.cleanup(); }
+});
+
+test("reply notes and send_message distinguish full and standard trust", async () => {
+  await withAgent(async ({ core, agent }) => {
+    const standard = core.getChannel("chDirect")!;
+    const full = { ...standard, id: "full", trust: "full" as const };
+    core.channels.set(full.id, full);
+    for (const ch of [standard, full]) {
+      const msg = peerChat(ch, "hello");
+      await agent["notifyOwnerOfReply"](msg, ch);
+      const note = (await agent.ownerTranscript(50)).find(i => i.text.includes(`in ${ch.name} (${ch.trust === "full" ? "full trust" : "untrusted"})`));
+      assert.ok(note);
+      assert.equal(note.untrusted === true, ch.trust !== "full");
+    }
+    const { ownerTools } = await import("../../src/agent/tools.ts");
+    const send = ownerTools({ core, ownerNote: async () => {}, currentAsker: async () => undefined }).find(t => t.name === "send_message")!;
+    assert.match(String(await send.execute({ channel: "full", text: "hello" }, { conversationKey: "owner", callId: "full" })), /as notes\./);
+    assert.match(String(await send.execute({ channel: "chDirect", text: "hello" }, { conversationKey: "owner", callId: "standard" })), /as untrusted notes\./);
+  });
+});

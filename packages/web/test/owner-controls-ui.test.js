@@ -234,3 +234,16 @@ test("live tool run stays visible until response arrives, and busy UI wires stee
     setOwnerQueue({ busy: false, queue: [], canContinue: false });
   }
 });
+
+test("full trust replies fold without an untrusted warning", () => {
+  setOwnerBusy(false);
+  setOwnerQueue({ queue: [], canContinue: false });
+  setOwner([{ id: "trusted-reply", role: "note", text: "Reply from Nick in Team (full trust): Done.", ts: Date.now() }]);
+  const root = document.createElement("main");
+  document.body.append(root);
+  const view = ownerView(root);
+  assert.match(root.querySelector("details.exchange")?.textContent ?? "", /Done\./);
+  assert.equal(root.querySelector(".peer-flag"), null);
+  view.destroy?.();
+  root.remove();
+});
