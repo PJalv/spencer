@@ -247,3 +247,25 @@ test("full trust replies fold without an untrusted warning", () => {
   view.destroy?.();
   root.remove();
 });
+
+test("parallel tool calls pair results with matching pending calls without doubling counts", () => {
+  setOwnerBusy(false);
+  setOwnerQueue({ queue: [], canContinue: false });
+  const now = Date.now();
+  setOwner([
+    { id: "p1", role: "tool", toolName: "send_message", text: 'call {"channel":"Nick","text":"hi"}', ts: now - 4000 },
+    { id: "p2", role: "tool", toolName: "watch_event", text: 'call {"server":"t3_code"}', ts: now - 3900 },
+    { id: "p3", role: "tool", toolName: "send_message", text: "Sent to Nick", ts: now - 3500 },
+    { id: "p4", role: "tool", toolName: "watch_event", text: "Watch scheduled", ts: now - 3400 },
+  ]);
+  const root = document.createElement("main");
+  document.body.append(root);
+  const view = ownerView(root);
+  const summary = root.querySelector("details.step-group > summary")?.textContent ?? "";
+  assert.match(summary, /Sent message and watched event/);
+  assert.match(summary, /2 steps/);
+  assert.doesNotMatch(summary, /4 steps|2 messages|2 events/);
+  assert.equal(root.querySelectorAll("details.step-group details.step").length, 2);
+  view.destroy?.();
+  root.remove();
+});

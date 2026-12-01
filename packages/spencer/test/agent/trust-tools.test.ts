@@ -1,10 +1,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { channelTools, followupTools, ownerTools, type ToolDeps } from "../../src/agent/tools.ts";
+import { WorkBriefStore } from "../../src/work-brief.ts";
 import { channel, makeCore } from "./helpers.ts";
 
 test("trust controls channel transcripts and owner notes; owner can cancel channel follow-ups", async () => {
-  const core = makeCore({ channels: [channel("full", "direct", "Full", { trust: "full" }), channel("standard", "direct", "Standard")] });
+  const core = makeCore({
+    channels: [
+      channel("full", "direct", "Full", { trust: "full" }),
+      channel("standard", "direct", "Standard"),
+      channel("convo", "group", "Chill Zone", { mode: "conversation" }),
+    ],
+  });
+  core.workBrief = new WorkBriefStore(core.db);
   const notes: { text: string; untrusted?: boolean }[] = [];
   const cancelled: string[] = [];
   const deps: ToolDeps = {
@@ -29,5 +37,20 @@ test("trust controls channel transcripts and owner notes; owner can cancel chann
     const denied = await cancel.execute({ id: "all", channel: "full" }, context("ch:standard"));
     assert.deepEqual(cancelled, ["ch:full:all"]);
     assert.match(JSON.stringify(denied), /owner conversation required/);
-  } finally { core.cleanup(); }
+
+    const send = ownerTools(deps).find(t => t.name === "send_message")!;
+    const blocked = await send.execute({ channel: "convo", text: "stray" }, context("owner"));
+    assert.equal((blocked as { isError?: boolean }).isError, true);
+    assert.match((blocked as { text: string }).text, /allow_conversation/);
+    const allowed = await send.execute({ channel: "convo", text: "explicit", allow_conversation: true }, context("owner"));
+    assert.match(String(allowed), /Sent to Chill Zone/);
+
+    const brief = ownerTools(deps).find(t => t.name === "update_work_brief")!;
+    const longSummary = "a".repeat(1500);
+    const updated = JSON.parse(String(await brief.execute({ key: "k", title: "Long", summary: longSummary }, context("owner"))));
+    assert.equal(updated.summary.length, 1500);
+  } finally {
+    core.workBrief.stop();
+    core.cleanup();
+  }
 });

@@ -159,10 +159,10 @@ export function createTransferService(deps: TransferDeps, options: TransferServi
     }
   }
 
-  function note(text: string): void {
+  function note(text: string, untrusted = true): void {
     try {
       // File names, peer display names and transfer reasons come from other people's Spencers.
-      deps.ownerNote(text, { untrusted: true });
+      deps.ownerNote(text, { untrusted });
     } catch {
       /* informational only */
     }
@@ -540,8 +540,15 @@ export function createTransferService(deps: TransferDeps, options: TransferServi
       body("file_ack", x, { ok: true, sha256: hash }),
     ]);
     if (n) {
-      note(`Received file "${n.name}" (${fmtBytes(n.size)}) from ${peerLabel(n)}. Saved (unopened) to ${dest}`);
-      deps.channelTransferNote?.(n.ch, `Received file "${n.name}" (${fmtBytes(n.size)}), transfer ${n.tid}.${deps.trust?.(n.ch) === "full" ? ` Quarantine path: ${dest}` : ""}`, { untrusted: true });
+      const full = deps.trust?.(n.ch) === "full";
+      if (!deps.suppressCompletedOwnerNote) {
+        note(`Received file "${n.name}" (${fmtBytes(n.size)}) from ${peerLabel(n)}. ${full ? `Saved to ${dest}` : `Saved (unopened) to ${dest}`}`, !full);
+      }
+      deps.channelTransferNote?.(
+        n.ch,
+        `Received file "${n.name}" (${fmtBytes(n.size)}), transfer ${n.tid}.${full ? ` Saved path: ${dest}` : ""}`,
+        { untrusted: !full },
+      );
     }
     else rmrf(qdir);
     return true;

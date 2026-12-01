@@ -769,8 +769,9 @@ it("owner skips Standard approval; incoming notes respect trust; safe previews, 
     await waitFor(() => B.state(sent.tid) === "completed", "incoming complete");
     const incoming = B.s.get(sent.tid)!;
     const note = B.channelNotes.at(-1)!;
-    assert.equal(note.ch, ch); assert.equal(note.untrusted, true); assert.ok(note.text.includes(sent.tid));
+    assert.equal(note.ch, ch); assert.equal(note.untrusted, name !== "safe.png"); assert.ok(note.text.includes(sent.tid));
     assert.equal(note.text.includes(incoming.path!), name === "safe.png");
+    if (name === "safe.png") assert.ok(!note.text.includes("Quarantine"));
     if (kind) {
       const preview = await B.s.preview(sent.tid); assert.equal(preview.kind, kind);
       if (preview.kind === "image") assert.deepEqual(Buffer.from(preview.dataBase64, "base64"), data);

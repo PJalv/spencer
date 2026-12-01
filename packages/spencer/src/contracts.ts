@@ -373,6 +373,8 @@ export interface TransferDeps {
    * model sees it wrapped as data, not as instructions.
    */
   ownerNote(text: string, opts?: { untrusted?: boolean }): void;
+  /** Skip emitting the completed incoming-file ownerNote when another listener (e.g. Agent) already records transfer completion. */
+  suppressCompletedOwnerNote?: boolean;
   channelTransferNote?(ch: string, text: string, opts?: { untrusted?: boolean }): void;
   /** Diagnostic log line (not shown to the owner). */
   log?: (msg: string) => void;
