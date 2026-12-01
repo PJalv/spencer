@@ -185,7 +185,8 @@ test("agent: a full-trust channel gets every MCP tool; calls leave an audit note
     assert.ok(preview.tools.deniedMcp.includes("mcp__echo__pid"));
     core.toolPolicies.replace({ scopeKind: "channel", scopeId: "chFull" }, []);
     const offered = await agent.agentRuntime!.offeredTools("ch:chFull");
-    assert.deepEqual(offered.slice(0, CHANNEL_TOOLS.length), CHANNEL_TOOLS);
+    assert.deepEqual(offered.filter((name) => name !== "delegate_to_owner").slice(0, CHANNEL_TOOLS.length), CHANNEL_TOOLS);
+    assert.ok(offered.includes("delegate_to_owner"));
     assert.ok(offered.includes("mcp__echo__echo") && offered.includes("mcp__echo__pid"));
     await agent.onPeerChat(peerChat(core.getChannel("chFull")!, 'please call mcp__echo__echo {"text":"from bob"}'));
     await agent.idle();

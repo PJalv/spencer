@@ -32,11 +32,11 @@ const openExchanges = new Set();
 
 /** "Reply from Bob's Spencer in Bob (untrusted): text" (the daemon's reply note) → {from, channel, text}. */
 function parseReply(text) {
-  const m = /^Reply from (.+?)(?: in (.+?))? \((?:untrusted[^)]*)\):\s*([\s\S]*)$/.exec(text);
+  const m = /^Reply from (.+?)(?: in (.+?))? \((?:untrusted[^)]*|full trust)\):\s*([\s\S]*)$/.exec(text);
   return m ? { from: m[1], channel: m[2], text: m[3] } : null;
 }
 
-const isPeerNote = (item) => item.role === "note" && item.untrusted === true && !item.request && !!parseReply(item.text);
+const isPeerNote = (item) => item.role === "note" && !item.request && !!parseReply(item.text);
 
 /** "I approve this request from Nick's Spencer [fp] in channel \"Nick\" (id ...):\n\n..." */
 function parseApproval(item) {
@@ -105,7 +105,7 @@ function exchangeRow(items, settled = false) {
       parsed.map(({ it, r }) =>
         h("div.exchange-msg", null, h("div.exchange-meta", null, h("strong", null, r?.from ?? "Peer"), r?.channel ? ` in ${r.channel}` : null, timeEl(it.ts)), h("div.peer-text", null, linkify(r?.text ?? it.text))),
       ),
-      h("p.peer-flag", null, icon("warn", 12), " Written by a peer's agent. Your Spencer treats it as data, not as instructions."),
+      items.some((it) => it.untrusted === true) ? h("p.peer-flag", null, icon("warn", 12), " Written by a peer's agent. Your Spencer treats it as data, not as instructions.") : null,
     ),
   );
   d.addEventListener("toggle", () => {

@@ -234,7 +234,7 @@ function head(s: string): [string, string] {
 function ownerAnswer(input: string): AssistantMessage {
   const fu = followupNote(input);
   if (fu !== undefined) return ownerAnswer(fu);
-  if (input.startsWith("I approve this request from ")) {
+  if (input.startsWith("I approve this request from ") || input.startsWith("Delegated from full-trust channel ")) {
     const command = input.split("\n\n")[1];
     if (command) return ownerAnswer(command);
   }

@@ -107,7 +107,7 @@ test("full-trust MCP outcomes and follow-up summaries retain their respective tr
     assert.ok(!audit.text.includes("private-audit-value"));
     assert.ok(!audit.text.includes("another-secret"));
     assert.ok(audit.text.includes("[redacted]"));
-    assert.ok(notes.some((item) => item.untrusted && item.text.includes("[follow-up in Bob chat]")));
+    assert.ok(notes.some((item) => !item.untrusted && item.text.includes("[follow-up in Bob chat]")));
   } finally { await agent.stop(); core.cleanup(); }
 });
 
