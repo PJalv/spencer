@@ -487,7 +487,7 @@ export class ApiServer {
           if (error instanceof OwnerSendConflict) throw new HttpError(409, error.message);
           throw error;
         }
-        const result = await b.agent().ownerSend(text, { requestId, attachments, ...(mode ? { mode } : {}) });
+        const result = await b.agent().ownerSend(text, { requestId, attachments, includeRecentActivity: true, ...(mode ? { mode } : {}) });
         b.ownerAttachments.completeOwnerSend(requestId, fingerprint, result.submissionId);
         return result;
       }

@@ -126,7 +126,10 @@ describe("transfers (fake croc)", () => {
     // sender cleaned its staged copy, recipient its incoming dir
     assert.equal(existsSync(join(A.dataDir, "outgoing", t.tid)), false);
     assert.equal(existsSync(join(B.dataDir, "incoming", t.tid)), false);
-    assert.equal(A.s.get(t.tid)!.path, undefined);
+    // A file sent from disk keeps pointing at its real source once done (the staged copy is gone), so it can be
+    // forwarded again without searching for it.
+    assert.equal(A.s.get(t.tid)!.path, path);
+    assert.equal(existsSync(A.s.get(t.tid)!.path!), true);
     assert.deepEqual(bus.types(), ["file_offer", "file_accept", "file_ready", "file_ack"]);
     assert.ok(B.notes.some((n) => n.includes("Received file") && n.includes(got.path!)));
     assert.equal(A.s.get(t.tid)!.attempt, 1);
@@ -169,6 +172,27 @@ describe("transfers (fake croc)", () => {
 
     assert.deepEqual(await B.s.preview(t.tid), { name: "page.html", kind: "html", content: html });
     assert.equal(existsSync(join(B.dataDir, "quarantine", t.tid, "page.html")), true);
+  });
+
+  it("terminal outgoing transfers keep the real source path for disk sends and clear it for uploads", async () => {
+    const { A, B, ch } = await setup({ a: noApproval });
+    const { path } = makeFile(A, "forward me.html", 4096);
+    const disk = await A.s.request(ch, { path, initiatedBy: "owner-agent" });
+    assert.notEqual(disk.path, path, "while active, path is the private staged copy");
+    const uploaded = await A.s.requestUpload(ch, { name: "pasted.txt", uploadId: "upload-key-terminal-01", bytes: (async function* () { yield Buffer.from("uploaded bytes"); })() });
+    await waitFor(() => [disk.tid, uploaded.tid].every((tid) => A.state(tid) === "completed" && B.state(tid) === "completed"), "both complete");
+    assert.equal(A.s.get(disk.tid)!.path, path, "disk-sourced send keeps its source path");
+    assert.equal(A.s.list(ch).find((x) => x.tid === disk.tid)!.path, path, "list_transfers shows it too");
+    assert.equal(A.s.get(uploaded.tid)!.path, undefined, "uploaded send has no lasting local file");
+    assert.equal(existsSync(join(A.dataDir, "outgoing", disk.tid)), false, "staged copies are still cleaned");
+    assert.equal(existsSync(join(A.dataDir, "outgoing", uploaded.tid)), false);
+    // Terminal states other than completed follow the same rule.
+    const { path: p2 } = makeFile(A, "deny me.bin", 1024);
+    const asked = await A.s.request(ch, { path: p2, initiatedBy: "peer-agent" });
+    assert.equal(asked.state, "awaiting_approval");
+    A.s.deny(asked.tid);
+    assert.equal(A.s.get(asked.tid)!.state, "denied");
+    assert.equal(A.s.get(asked.tid)!.path, p2);
   });
 
   it("uploaded bytes enter the owner transfer path and partial staging is cleaned", async () => {

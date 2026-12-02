@@ -525,7 +525,12 @@ export interface AgentService {
   onOutgoingChat(msg: OutgoingChat): Promise<void>;
   resetChannelContext?(chId: string, proposalId: string): Promise<void>;
   resetOwnerContext?(opts?: { cancelFollowups?: boolean }): Promise<void>;
-  ownerSend(text: string, opts?: { requestId?: string; attachments?: (OwnerAttachment & { path: string })[]; mode?: "steer" | "followUp" }): Promise<{ submissionId: string }>;
+  /**
+   * `includeRecentActivity`: an interactive message the owner typed (POST /api/owner/messages). It gets the compact
+   * `<recent_channel_activity>` delta of work channels appended to the model's copy of the message (see
+   * agent/activity.ts); approvals, wake-ups and other internal submissions never do.
+   */
+  ownerSend(text: string, opts?: { requestId?: string; attachments?: (OwnerAttachment & { path: string })[]; mode?: "steer" | "followUp"; includeRecentActivity?: boolean }): Promise<{ submissionId: string }>;
   /** The answer to one owner submission, waiting at most `waitMs`; "pending" when it is not ready yet. */
   ownerAnswer?(submissionId: string, waitMs: number, signal?: AbortSignal): Promise<OwnerAnswer>;
   ownerTranscript(limit: number): Promise<OwnerItem[]>;

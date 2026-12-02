@@ -20,8 +20,13 @@ export interface TransferRow {
   initiatedBy: TransferInitiator;
   reason: string | null;
   error: string | null;
-  /** out: staged copy; in: quarantined file once completed. */
+  /** out: staged copy (until terminal, then `sourcePath` for disk sends); in: quarantined file once completed. */
   path: string | null;
+  /**
+   * out only: the owner's original file on disk (send_file / MCP / API path sends). Null for uploaded files (their
+   * staging copy is ephemeral) and for incoming transfers. Shown as `path` once the transfer is terminal.
+   */
+  sourcePath: string | null;
   /** Whether the peer has been told about this transfer (decides file_cancel on expiry/cancel). */
   peerKnows: boolean;
   nextAttemptAt: number | null;
@@ -48,6 +53,7 @@ CREATE TABLE IF NOT EXISTS transfers (
   reason TEXT,
   error TEXT,
   path TEXT,
+  source_path TEXT,
   peer_knows INTEGER NOT NULL DEFAULT 0,
   next_attempt_at INTEGER,
   created_at INTEGER NOT NULL,
@@ -75,6 +81,7 @@ const COLS: Record<keyof TransferRow, string> = {
   reason: "reason",
   error: "error",
   path: "path",
+  sourcePath: "source_path",
   peerKnows: "peer_knows",
   nextAttemptAt: "next_attempt_at",
   createdAt: "created_at",
@@ -108,6 +115,7 @@ function fromSql(r: Record<string, unknown>): TransferRow {
     reason: (r.reason as string | null) ?? null,
     error: (r.error as string | null) ?? null,
     path: (r.path as string | null) ?? null,
+    sourcePath: (r.source_path as string | null) ?? null,
     peerKnows: Number(r.peer_knows) === 1,
     nextAttemptAt: r.next_attempt_at == null ? null : Number(r.next_attempt_at),
     createdAt: Number(r.created_at),
@@ -128,6 +136,7 @@ export class TransferStore {
     const columns = db.prepare("PRAGMA table_info(transfers)").all();
     if (!columns.some((column) => column.name === "via")) db.exec("ALTER TABLE transfers ADD COLUMN via TEXT");
     if (!columns.some((column) => column.name === "upload_id")) db.exec("ALTER TABLE transfers ADD COLUMN upload_id TEXT");
+    if (!columns.some((column) => column.name === "source_path")) db.exec("ALTER TABLE transfers ADD COLUMN source_path TEXT");
     db.exec("CREATE UNIQUE INDEX IF NOT EXISTS transfers_upload_id ON transfers(upload_id) WHERE upload_id IS NOT NULL");
   }
 

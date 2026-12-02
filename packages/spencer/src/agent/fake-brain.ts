@@ -232,6 +232,10 @@ function head(s: string): [string, string] {
 }
 
 function ownerAnswer(input: string): AssistantMessage {
+  // Injected context at the tail of an interactive owner message (agent/activity.ts) is not part of the command.
+  const activity = input.indexOf("\n\n<recent_channel_activity");
+  if (activity !== -1) input = input.slice(0, activity);
+  else if (input.startsWith("<recent_channel_activity")) input = "";
   const fu = followupNote(input);
   if (fu !== undefined) return ownerAnswer(fu);
   if (input.startsWith("I approve this request from ") || input.startsWith("Delegated from full-trust channel ")) {
