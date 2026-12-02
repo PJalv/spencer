@@ -3535,6 +3535,42 @@ details[open] > summary > .icon:last-child,
   padding: 16px 0 20px;
   border-top: 1px solid var(--line);
 }
+/* Notifications card: categories sit under the two switches, indented to line up with their labels. */
+.notify-status {
+  margin: -12px 0 16px 26px;
+}
+.notify-categories {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  margin: 0 0 16px 26px;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.notify-categories legend {
+  width: 100%;
+  margin: 0 0 4px;
+  padding: 0;
+}
+.notify-categories .check {
+  font-size: 13.5px;
+  color: var(--ink-2);
+}
+.notify-categories:disabled .check {
+  cursor: default;
+  opacity: 0.55;
+}
+.notify-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-left: 26px;
+}
+.notify-actions .hint {
+  margin-top: 0;
+}
 .signin-lede {
   max-width: 36rem;
   color: var(--ink-2);

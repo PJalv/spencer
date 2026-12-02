@@ -53,6 +53,7 @@ import { modelView, modelName } from "./model.js";
 import { inboxView } from "./inbox.js";
 import { inviteModal, joinModal } from "./invites.js";
 import { openSwitcher, shortcutsModal } from "./switcher.js";
+import { notifyForEvent, installAudioUnlock } from "./notifications.js";
 
 const sidebar = document.getElementById("sidebar");
 const main = document.getElementById("main");
@@ -308,7 +309,9 @@ function handleEvent(ev) {
     case "context_reset": {
       const p = ev.proposal;
       if (p?.proposalId) {
+        const prev = S.contextResets.get(p.proposalId);
         upsertContextReset(p);
+        notifyForEvent(ev, { prev, navigate });
         if (p.state === "pending" && S.me?.id && p.approvals?.[S.me.id] === undefined && !isViewing(p.ch))
           toast("A channel wants to clear context", "attn", { action: { label: "Open", onClick: () => navigate({ name: "channel", ch: p.ch }) } });
       }
@@ -340,6 +343,7 @@ function handleEvent(ev) {
         if (acknowledged || outOfOrderReplay) void refreshLoadedMessageWindow(ev.ch);
         // The reply landed: whoever was "working" on it is done.
         if (ev.message.type === "chat" && ev.message.replyTo) clearWorkingFor(ev.ch, ev.message.from, ev.message.replyTo);
+        notifyForEvent(ev, { prev: previous, navigate });
       }
       break;
     case "typing":
@@ -353,6 +357,7 @@ function handleEvent(ev) {
       if (!t?.tid) break;
       const prev = S.transfers.get(t.tid);
       upsertTransfer(t);
+      notifyForEvent(ev, { prev, navigate });
       if (needsAction(t) && t.initiatedBy !== "owner" && (!prev || prev.state !== t.state) && S.view.name !== "transfers") {
         const who = t.peerName ?? "A peer";
         if (S.view.name !== "inbox")
@@ -361,16 +366,25 @@ function handleEvent(ev) {
       break;
     }
     case "owner":
-      if (ev.item?.id) upsertOwner(ev.item);
+      if (ev.item?.id) {
+        const prev = S.owner?.find((x) => x.id === ev.item.id);
+        upsertOwner(ev.item);
+        notifyForEvent(ev, { prev, navigate });
+      }
       break;
     case "secret_request":
-      if (ev.request?.id) upsertSecretRequest(ev.request);
+      if (ev.request?.id) {
+        const prev = S.secretRequests.get(ev.request.id);
+        upsertSecretRequest(ev.request);
+        notifyForEvent(ev, { prev, navigate });
+      }
       break;
     case "request": {
       const r = ev.request;
       if (!r?.id) break;
       const prev = S.requests.get(r.id);
       upsertRequest(r);
+      notifyForEvent(ev, { prev, navigate });
       if (!prev && r.state === "pending" && S.view.name !== "owner" && S.view.name !== "inbox")
         toast(r.kind === "continue" ? `Your Spencer paused its conversation in ${r.channelName ?? "a channel"}` : `${r.fromName ?? "A peer's Spencer"} asks for your approval`, "attn", { action: { label: "Review", onClick: () => navigate({ name: "inbox" }) } });
       break;
@@ -507,6 +521,7 @@ document.addEventListener("keydown", (e) => {
 window.addEventListener("hashchange", onRoute);
 
 S.view = parseHash();
+installAudioUnlock();
 renderSidebar();
 mount();
 refresh(false);

@@ -4,6 +4,8 @@ import { api, attempt, toast } from "./api.js";
 import { S, on, setModel, setExperimental } from "./state.js";
 import { viewHeader } from "./common.js";
 import { renderModelSelection } from "./model-selection.js";
+import { navigate } from "./router.js";
+import { loadSettings, updateSettings, permissionState, requestDesktopPermission, playChime, sendTestNotification, SETTINGS_KEY } from "./notifications.js";
 
 const PLAN = { individual: "Copilot Pro", individual_pro: "Copilot Pro+", business: "Copilot Business", enterprise: "Copilot Enterprise", free: "Copilot Free" };
 const planName = (p) => PLAN[p] ?? (p ? `Copilot ${p}` : "Copilot");
@@ -50,6 +52,7 @@ export function modelView(main) {
   const about = h("section.model-card", { "aria-labelledby": "about-title" });
   const convo = h("section.model-card", { "aria-labelledby": "convo-title" });
   const convoTitle = h("h2.section-title", { id: "convo-title" }, "Conversations model");
+  const notifications = notificationsCard();
   const expBox = h("input", { type: "checkbox", role: "switch" });
   const experimental = h(
     "section.model-card",
@@ -97,6 +100,8 @@ export function modelView(main) {
         copilot,
         convoTitle,
         convo,
+        h("h2.section-title", { id: "notify-title" }, "Notifications"),
+        notifications.el,
         h("h2.section-title", { id: "exp-title" }, "Experimental"),
         experimental,
         h("h2.section-title", { id: "about-title" }, "About Spencer"),
@@ -625,6 +630,97 @@ export function modelView(main) {
       clearInterval(tick);
       off();
       offExp();
+      notifications.destroy();
     },
   };
+}
+
+const PERMISSION_HINT = {
+  unsupported: "This browser does not support desktop notifications.",
+  denied: "Notifications are blocked for this site. Allow them in your browser's site settings, then turn this on again.",
+};
+
+const CATEGORY_OPTIONS = [
+  ["attention", "Needs you", "Approvals, secret requests, file transfers, and context resets"],
+  ["messages", "Direct & group messages", "New chat in your channels (never Conversations channels)"],
+  ["owner", "Spencer replies", "Answers from your own Spencer"],
+];
+
+/** Notifications card: desktop popups, chime, which kinds of events, and a test button. Settings stay in this browser. */
+function notificationsCard() {
+  const desktopBox = h("input", { type: "checkbox", role: "switch", "aria-describedby": "notify-desktop-status" });
+  const soundBox = h("input", { type: "checkbox", role: "switch" });
+  const status = h("p.hint.notify-status", { id: "notify-desktop-status", role: "status", hidden: true });
+  const catBoxes = Object.fromEntries(CATEGORY_OPTIONS.map(([key]) => [key, h("input", { type: "checkbox", dataset: { category: key } })]));
+  const cats = h(
+    "fieldset.notify-categories",
+    null,
+    h("legend.hint", null, "Notify me about"),
+    CATEGORY_OPTIONS.map(([key, label, title]) => h("label.check", { title }, catBoxes[key], h("span", null, label))),
+  );
+  const testBtn = h("button.btn.sm", { type: "button" }, icon("bell", 14), "Send a test");
+  const el = h(
+    "section.model-card.notify-card",
+    { "aria-labelledby": "notify-title" },
+    h(
+      "label.switch-row",
+      null,
+      desktopBox,
+      h("span", null, h("strong", null, "Desktop notifications"), h("span.hint.block", null, "A system popup when something needs you or a message arrives while Spencer is in the background.")),
+    ),
+    status,
+    h("label.switch-row", null, soundBox, h("span", null, h("strong", null, "Notification sound"), h("span.hint.block", null, "A short, quiet chime. Bursts of messages play it once."))),
+    cats,
+    h("div.notify-actions", null, testBtn, h("span.hint", null, "Saved in this browser only.")),
+  );
+
+  const render = () => {
+    const s = loadSettings();
+    const perm = permissionState();
+    desktopBox.checked = s.desktop && perm === "granted";
+    desktopBox.disabled = perm === "unsupported" || perm === "denied";
+    soundBox.checked = s.sound;
+    const hint = PERMISSION_HINT[perm];
+    status.hidden = !hint;
+    status.textContent = hint ?? "";
+    const allOff = !desktopBox.checked && !s.sound;
+    cats.disabled = allOff;
+    for (const [key, box] of Object.entries(catBoxes)) {
+      box.checked = s.categories[key];
+      box.disabled = allOff;
+    }
+  };
+
+  desktopBox.addEventListener("change", async () => {
+    if (!desktopBox.checked) {
+      updateSettings({ desktop: false });
+      render();
+      return;
+    }
+    desktopBox.disabled = true;
+    const perm = await requestDesktopPermission();
+    updateSettings({ desktop: perm === "granted" });
+    render();
+    if (perm === "granted") toast("Desktop notifications are on", "info");
+  });
+  soundBox.addEventListener("change", () => {
+    updateSettings({ sound: soundBox.checked });
+    if (soundBox.checked) playChime("message");
+    render();
+  });
+  for (const [key, box] of Object.entries(catBoxes)) box.addEventListener("change", () => updateSettings({ categories: { [key]: box.checked } }));
+  testBtn.addEventListener("click", () => {
+    const ran = sendTestNotification({ navigate });
+    if (ran.desktop || ran.sound) return;
+    playChime("message");
+    toast("Turn on desktop notifications or sound to get alerts", "info");
+  });
+
+  // Another tab changed the settings.
+  const onStorage = (e) => {
+    if (e.key === null || e.key === SETTINGS_KEY) render();
+  };
+  window.addEventListener("storage", onStorage);
+  render();
+  return { el, destroy: () => window.removeEventListener("storage", onStorage) };
 }
