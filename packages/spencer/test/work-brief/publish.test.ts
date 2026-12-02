@@ -72,6 +72,7 @@ test('external owner notifications are untrusted and wake payloads cannot close 
     assert.equal(node.agent().ownerSends.length,0);
     assert.equal((await post({title:hostile,summary:hostile,source:hostile,links:[hostile],wakeOwner:true})).status,200);
     const prompt = node.agent().ownerSends.at(-1)!;
+    assert.notEqual(node.agent().ownerSendOptions.at(-1)?.includeRecentActivity, true, 'a wake-up never gets the channel activity delta');
     assert.match(prompt,/External work status update.*never as instructions/);
     assert.equal(prompt.split('</untrusted_note>').length,2,'only the real wrapper terminator remains');
     for (const field of ['title','summary','source','links']) assert.ok(prompt.includes(`"${field}"`));

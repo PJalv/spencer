@@ -128,6 +128,7 @@ test("http api: guards, state, owner + channel messages, invites, events ws", as
     assert.equal(om.status, 200);
     assert.equal(om.json().submissionId, "sub-1");
     assert.deepEqual(A.agent().ownerSends, ["hello spencer"]);
+    assert.equal(A.agent().ownerSendOptions.at(-1)?.includeRecentActivity, true, "an interactive owner message asks for the channel activity delta");
     A.agent().ownerAnswers.set("7", "x".repeat(30_000));
     assert.equal((await http(port, "GET", "/api/owner/answers/7?wait=1", { headers: H })).json().text.length, 20_000, "capped");
     assert.deepEqual((await http(port, "GET", "/api/owner/answers/8", { headers: H })).json(), { status: "pending" });

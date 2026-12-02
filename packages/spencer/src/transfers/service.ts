@@ -245,7 +245,10 @@ export function createTransferService(deps: TransferDeps, options: TransferServi
       if (TERMINAL_STATES.has(state)) {
         p.code = null;
         p.nextAttemptAt = null;
-        if (r.direction === "out") p.path = null;
+        // The staged copy of an outgoing file is deleted with the transfer's runtime dirs (cleanupRuntime). A file sent
+        // from the owner's disk (no uploadId) keeps pointing at its real source, so it can be forwarded again without a
+        // filesystem search; an uploaded file has no lasting local copy, so its path is cleared.
+        if (r.direction === "out") p.path = r.uploadId === null ? r.sourcePath : null;
       }
       store.update(tid, p);
       const n: TransferRow = { ...r, ...p };
@@ -587,6 +590,7 @@ export function createTransferService(deps: TransferDeps, options: TransferServi
       reason: null,
       error: null,
       path: null,
+      sourcePath: null,
       peerKnows: true,
       nextAttemptAt: null,
       createdAt: t,
@@ -887,6 +891,7 @@ export function createTransferService(deps: TransferDeps, options: TransferServi
         reason: clip(req.reason, 1000) ?? null,
         error: null,
         path: staged,
+        sourcePath: req.uploadId === undefined && !uploaded.has(path) ? path : null,
         peerKnows: !needsApproval,
         nextAttemptAt: null,
         createdAt: t,

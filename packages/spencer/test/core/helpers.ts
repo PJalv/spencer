@@ -70,7 +70,7 @@ export class StubAgent implements AgentService {
   ownerResets: (boolean | undefined)[] = [];
   async resetChannelContext(_chId: string, _proposalId: string) {}
   async resetOwnerContext(opts?: { cancelFollowups?: boolean }) { this.ownerResets.push(opts?.cancelFollowups); }
-  ownerSendOptions: ({ requestId?: string; attachments?: { id: string; name: string; size: number; path: string }[] } | undefined)[] = [];
+  ownerSendOptions: ({ requestId?: string; attachments?: { id: string; name: string; size: number; path: string }[]; includeRecentActivity?: boolean } | undefined)[] = [];
   notes: string[] = [];
   noteOptions: ({ untrusted?: boolean } | undefined)[] = [];
   changed: string[] = [];
@@ -99,7 +99,7 @@ export class StubAgent implements AgentService {
   async onOutgoingChat(msg: OutgoingChat) {
     this.outgoing.push(msg);
   }
-  async ownerSend(text: string, opts?: { requestId?: string; attachments?: { id: string; name: string; size: number; path: string }[] }) {
+  async ownerSend(text: string, opts?: { requestId?: string; attachments?: { id: string; name: string; size: number; path: string }[]; includeRecentActivity?: boolean }) {
     this.ownerSends.push(text);
     this.ownerSendOptions.push(opts);
     return { submissionId: `sub-${this.ownerSends.length}` };
