@@ -173,3 +173,24 @@ test("owner uploads stream to disk and remove partial files on failure", async (
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("image() returns bytes only for a real image, judged by content and not by name", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "spencer-owner-image-"));
+  const db = new DatabaseSync(join(dir, "core.sqlite"));
+  try {
+    const store = new OwnerAttachmentStore(db, dir);
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+    async function* bytes(b: Buffer) { yield b; }
+    const real = await store.upload("pasted-image.txt", "owner-upload-key-img1", bytes(png));
+    const fake = await store.upload("fake.png", "owner-upload-key-img2", data("not an image"));
+    const found = await store.image(real.id);
+    assert.equal(found?.mimeType, "image/png");
+    assert.equal(found?.name, "pasted-image.txt");
+    assert.deepEqual(found?.bytes, png);
+    assert.equal(await store.image(fake.id), undefined);
+    assert.equal(await store.image("missing"), undefined);
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

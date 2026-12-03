@@ -17,6 +17,7 @@ import { draftFileError, hasDraftFile, uploadDraftBatch } from "./draft-batch.js
 import { createFilePicker, createDraftRecipientSelect, createDraftRemoveButton, refreshDraftRecipientOptions, scrollAfterAcceptedFile } from "./draft-dom.js";
 import { clearSentDraftsWhenNoWork, discardEmptyChannelDraftState, getChannelDraftState, markUploadFailure, releaseRecipientAfterDefiniteFailure, removeDraft, resolveUploadSuccess, selectDraftRecipient } from "./draft-state.js";
 import { timelineItems } from "./timeline-order.js";
+import { attachPastedFiles, draftIcon, releaseDraftIcon, rememberTransferImage } from "./images.js";
 
 const NOTE_LABEL = {
   "not addressed": "Your Spencer stayed quiet: it was not addressed.",
@@ -718,6 +719,7 @@ export function channelView(main, chId) {
             draft.error = "";
             resolveUploadSuccess(draft);
             draft.transfer = transfer;
+            rememberTransferImage(transfer?.tid, draft.file);
             upsertTransfer(transfer);
             renderDrafts();
             scrollAfterAcceptedFile(draftState.scrollers, text);
@@ -739,7 +741,7 @@ export function channelView(main, chId) {
           }
           return false;
         }
-        for (let i = drafts.length - 1; i >= 0; i--) if (drafts[i].status === "sent") drafts.splice(i, 1);
+        for (let i = drafts.length - 1; i >= 0; i--) if (drafts[i].status === "sent") releaseDraftIcon(drafts.splice(i, 1)[0]);
         clearSentDraftsWhenNoWork(draftState);
         renderDrafts();
         comp.sync();
@@ -792,10 +794,10 @@ export function channelView(main, chId) {
     draftBox.hidden = drafts.length === 0;
     if (recipientSelect) recipientSelect.disabled = draftState.recipientLocked;
     const nodes = drafts.map((d) => h("div.draft-attachment", null,
-      icon("file", 16),
+      draftIcon(d),
       h("span.draft-name", { title: d.file.name }, d.file.name),
       h("span.draft-state", { role: "status", "aria-live": "polite", title: d.error || "" }, d.status === "uploading" ? `Uploading ${d.progress ?? 0}%` : d.status === "queued" ? "Waiting to upload" : d.status === "failed" ? (d.outcomeUnknown ? "Outcome unknown · Retry same recipient" : "Failed · Send to retry") : d.status === "sent" ? (d.transfer?.state === "awaiting_approval" ? "Waiting for approval" : "Offered") : "Ready to send"),
-      createDraftRemoveButton(d, () => { if (!removeDraft(draftState, d)) return; renderDrafts(); comp.sync(); }),
+      createDraftRemoveButton(d, () => { if (!removeDraft(draftState, d)) return; releaseDraftIcon(d); renderDrafts(); comp.sync(); }),
     ));
     draftList.replaceChildren(...nodes);
     if (recipientSelect) recipientSelect.hidden = drafts.length === 0;
@@ -864,6 +866,7 @@ export function channelView(main, chId) {
     comp.sync();
   };
   comp.form.append(fileInput);
+  attachPastedFiles(comp.input, addFiles);
   comp.form.addEventListener("dragover", (e) => {
     if (!hasDraggedFiles(e)) return;
     e.preventDefault();
