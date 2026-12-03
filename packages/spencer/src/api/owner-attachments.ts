@@ -4,10 +4,13 @@ import { open, readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { OwnerAttachment } from "../contracts.ts";
+import { readImageFile, type ImageMimeType } from "../image-type.ts";
 
 export const OWNER_ATTACHMENT_MAX_FILES = 10;
 export const OWNER_ATTACHMENT_MAX_BYTES = 50 * 1024 * 1024;
 export const OWNER_ATTACHMENT_MAX_FILE_BYTES = 25 * 1024 * 1024;
+/** The largest image the web UI shows inline from the owner's attachments. */
+export const OWNER_ATTACHMENT_MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const OWNER_ATTACHMENT_MAX_STORED_BYTES = 500 * 1024 * 1024;
 const OWNER_ATTACHMENT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -245,6 +248,15 @@ export class OwnerAttachmentStore {
       throw new Error("the composer allows up to 10 files and 50 MiB at a time");
     }
     return items;
+  }
+
+  /** One stored attachment's bytes when it is a displayable image (by content, not name); undefined otherwise. */
+  async image(id: string): Promise<{ name: string; mimeType: ImageMimeType; bytes: Buffer } | undefined> {
+    const row = this.db.prepare("SELECT * FROM owner_attachments WHERE id = ?").get(id) as Record<string, unknown> | undefined;
+    if (!row) return undefined;
+    const item = this.fromRow(row);
+    const image = await readImageFile(item.path, OWNER_ATTACHMENT_MAX_IMAGE_BYTES);
+    return image ? { name: item.name, ...image } : undefined;
   }
 
   private fromRow(row: Record<string, unknown>): StoredAttachment {

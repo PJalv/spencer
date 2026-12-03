@@ -16,7 +16,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { chmodSync, closeSync, existsSync, openSync } from "node:fs";
 import { homedir } from "node:os";
 import { BACKGROUND_CONTEXT, withCancel } from "@earendil-works/chord/context";
-import type { Models, Message, AssistantMessage, ToolResultMessage } from "@earendil-works/pi-ai";
+import type { Models, Message, AssistantMessage, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
 import {
   AssistantEntry,
   Harness,
@@ -83,7 +83,8 @@ export interface NoteInput {
 }
 
 export interface InputSubmission {
-  content: string;
+  /** Text, or text and image blocks (models without vision get a placeholder for each image). */
+  content: UserMessage["content"];
   requestId: string;
   whenBusy?: "steer" | "followUp" | "reject";
   whenIdle?: "reject";

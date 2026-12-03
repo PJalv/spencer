@@ -21,6 +21,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { isB64uId } from "@spencer/protocol";
 import type { ConvoRef } from "@spencer/protocol";
 import { join } from "node:path";
+import { readImageFile } from "../image-type.ts";
 import type {
   AgentService,
   Channel,
@@ -2405,10 +2406,13 @@ export class SpencerAgent implements AgentService {
     const requestId = `owner:${opts.requestId ?? randomUUID()}`;
     const activity = opts.includeRecentActivity ? this.recentActivity(requestId) : undefined;
     const base = `${text}${attachmentContext}`.trim();
+    // The activity block goes at the tail of this one user message (never into the system prompt): the cached
+    // prefix stays byte-identical, and an idle turn adds nothing.
+    const body = activity?.block ? (base ? `${base}\n\n${activity.block}` : activity.block) : base;
+    // Attached images also go in as image blocks, so a vision model sees them directly (pasted screenshots).
+    const images = await ownerImageBlocks(attachments);
     const submissionId = await rt.submitInput(OWNER_KEY, {
-      // The activity block goes at the tail of this one user message (never into the system prompt): the cached
-      // prefix stays byte-identical, and an idle turn adds nothing.
-      content: activity?.block ? (base ? `${base}\n\n${activity.block}` : activity.block) : base,
+      content: images.length ? [{ type: "text", text: body }, ...images] : body,
       requestId,
       ...(opts.mode ? { whenBusy: opts.mode } : {}),
       // The owner's chat shows what they typed, never the injected context.
@@ -2867,4 +2871,17 @@ export function activityFor(tool: string): string {
   const m = /^mcp__(.+?)__(.+)$/.exec(tool);
   if (m) return `Using ${m[1]} · ${m[2]!.replace(/_/g, " ")}`;
   return `Using ${tool.replace(/_/g, " ")}`;
+}
+
+/** The largest attached image handed to the model as an image block; a larger one is reachable by its path only. */
+export const OWNER_IMAGE_BLOCK_MAX_BYTES = 3_750_000;
+
+/** Image blocks for the owner's attached images (by content, in order), skipping other files and oversized images. */
+export async function ownerImageBlocks(attachments: { path: string }[]): Promise<{ type: "image"; data: string; mimeType: string }[]> {
+  const blocks: { type: "image"; data: string; mimeType: string }[] = [];
+  for (const file of attachments) {
+    const image = await readImageFile(file.path, OWNER_IMAGE_BLOCK_MAX_BYTES);
+    if (image) blocks.push({ type: "image", data: image.bytes.toString("base64"), mimeType: image.mimeType });
+  }
+  return blocks;
 }

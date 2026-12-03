@@ -10,6 +10,7 @@ import { scrollKeeper } from "./scroll.js";
 import { requestCard, secretRequestCard } from "./requests.js";
 import { createFilePicker } from "./draft-dom.js";
 import { hasDraftFile, uploadDraftBatch } from "./draft-batch.js";
+import { attachPastedFiles, draftIcon, imageThumb, isImageName, ownerImageSrc, releaseDraftIcon, rememberOwnerImage } from "./images.js";
 
 const MAX_DRAFT_FILES = 10;
 const MAX_DRAFT_BYTES = 50 * 1024 * 1024;
@@ -151,6 +152,18 @@ function formatCompactDuration(ms) {
   const min = Math.floor(totalSec / 60);
   const sec = totalSec % 60;
   return sec ? `${min}m ${sec}s` : `${min}m`;
+}
+
+/** A sent message's attachments: images inline (falling back to a chip when unavailable), other files as chips. */
+function attachmentList(files) {
+  if (!files?.length) return null;
+  const chip = (file) => h("div.draft-attachment", null, icon("file", 16), h("span.draft-name", { title: file.name }, file.name));
+  const images = files.filter((file) => isImageName(file.name));
+  const others = files.filter((file) => !isImageName(file.name));
+  return h("div.turn-files", null,
+    images.length ? h("div.turn-images", { "aria-label": "Images" }, images.map((file) => imageThumb(ownerImageSrc(file.id), file.name, () => chip(file)))) : null,
+    others.length ? h("div.turn-attachments", { "aria-label": "Attachments" }, others.map(chip)) : null,
+  );
 }
 
 /** T3-Code-inspired summary of a tool call batch: e.g. "Used t3_code, ran 9 commands, and updated work brief". */
@@ -328,7 +341,7 @@ function ownerItem(item) {
       }
       return h("div.turn.user", null,
         item.text ? h("div.turn-text", null, linkify(item.text)) : null,
-        item.attachments?.length ? h("div.turn-attachments", { "aria-label": "Attachments" }, item.attachments.map((file) => h("div.draft-attachment", null, icon("file", 16), h("span.draft-name", { title: file.name }, file.name)))) : null,
+        attachmentList(item.attachments),
         h("div.turn-meta", null, timeEl(item.ts)),
       );
     }
@@ -492,10 +505,10 @@ export function ownerView(main) {
     pendingNotice.hidden = !ownerDraftState.pendingSend;
     retryPendingButton.disabled = ownerDraftState.sending;
     draftBox.replaceChildren(...drafts.map((draft) => h("div.draft-attachment", null,
-      icon("file", 16),
+      draftIcon(draft),
       h("span.draft-name", { title: draft.file.name }, draft.file.name),
       h("span.draft-state", { title: draft.error || "" }, ownerDraftState.pendingSend?.uploadIds.includes(draft.uploadId) ? "Send status unknown · retry" : draft.status === "uploading" ? `Uploading ${draft.progress ?? 0}%` : draft.status === "failed" ? "Failed · Send to retry" : draft.status === "sent" ? "Ready to send" : "Ready"),
-      h("button.draft-remove", { type: "button", "aria-label": `Remove ${draft.file.name}`, disabled: ownerDraftState.sending || ownerDraftState.pendingSend?.uploadIds.includes(draft.uploadId) || draft.status === "uploading" || draft.status === "queued", on: { click: () => { drafts.splice(drafts.indexOf(draft), 1); renderDrafts(); } } }, "×"),
+      h("button.draft-remove", { type: "button", "aria-label": `Remove ${draft.file.name}`, disabled: ownerDraftState.sending || ownerDraftState.pendingSend?.uploadIds.includes(draft.uploadId) || draft.status === "uploading" || draft.status === "queued", on: { click: () => { drafts.splice(drafts.indexOf(draft), 1); releaseDraftIcon(draft); renderDrafts(); } } }, "×"),
     )));
     comp?.sync();
   };
@@ -540,7 +553,7 @@ export function ownerView(main) {
               if (progress !== draft.progress) { draft.progress = progress; renderDrafts(); }
             });
           },
-          onSuccess: (draft, attachment) => { draft.status = "sent"; draft.error = ""; draft.attachment = attachment; renderDrafts(); },
+          onSuccess: (draft, attachment) => { draft.status = "sent"; draft.error = ""; draft.attachment = attachment; rememberOwnerImage(attachment?.id, draft.file); renderDrafts(); },
           onFailure: (draft, error) => { draft.status = "failed"; draft.error = error instanceof Error ? error.message : String(error); renderDrafts(); toast(`Could not upload ${draft.file.name}: ${draft.error}`); },
         });
         if (!uploaded) return false;
@@ -568,6 +581,7 @@ export function ownerView(main) {
       for (const draft of batchDrafts) {
         const index = drafts.indexOf(draft);
         if (index >= 0) drafts.splice(index, 1);
+        releaseDraftIcon(draft);
       }
       ownerDraftState.pendingSend = null;
       ownerDraftState.sendId = null;
@@ -653,6 +667,7 @@ export function ownerView(main) {
     renderDrafts();
   };
   comp.form.append(fileInput);
+  attachPastedFiles(comp.input, addFiles);
   comp.form.addEventListener("dragover", (event) => {
     if (Array.from(event.dataTransfer?.types ?? []).includes("Files")) { event.preventDefault(); comp.form.classList.add("file-drop-target"); }
   });

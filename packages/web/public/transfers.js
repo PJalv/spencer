@@ -6,6 +6,7 @@ import { viewHeader, emptyState } from "./common.js";
 import { markdown } from "./md.js";
 import { openModal } from "./modal.js";
 import { htmlPreviewFrame } from "./html-preview.js";
+import { imageThumb, transferImageSrc } from "./images.js";
 
 const STATE_LABEL = {
   awaiting_approval: "needs approval",
@@ -181,6 +182,7 @@ export function transferCard(t, opts = {}) {
       bar,
       initiatorLine(t),
       t.error ? h("p.xfer-error", null, t.error) : null,
+      imageThumb(transferImageSrc(t) ?? null, t.name),
       quarantine,
       actions.length ? h("div.xfer-actions", null, actions) : null,
     ),

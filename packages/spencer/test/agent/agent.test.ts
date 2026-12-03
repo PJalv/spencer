@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { SpencerAgent, type AgentOptions } from "../../src/agent/agent.ts";
@@ -197,6 +198,35 @@ test("owner attachments stay private, appear in the transcript, and expose only 
     assert.deepEqual(attachmentOnly?.attachments, [{ id: file.id, name: "only.png", size: file.size }]);
     assert.deepEqual(await agent.agentRuntime!.offeredTools("ch:chDirect"), CHANNEL_TOOLS);
   });
+});
+
+test("attached images reach the owner model as image blocks; other files and fake images stay path-only", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "spencer-owner-images-"));
+  try {
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+    writeFileSync(join(dir, "shot"), png);
+    writeFileSync(join(dir, "fake"), "not really a png");
+    writeFileSync(join(dir, "notes"), "plain text");
+    await withAgent(async ({ agent, requests }) => {
+      await agent.ownerSend("What is in this screenshot?", {
+        requestId: "image-send-000000001",
+        attachments: [
+          { id: "a1", name: "pasted-image.png", size: png.length, path: join(dir, "shot") },
+          { id: "a2", name: "fake.png", size: 16, path: join(dir, "fake") },
+          { id: "a3", name: "notes.txt", size: 10, path: join(dir, "notes") },
+        ],
+      });
+      await agent.idle();
+      const request = requests.find((item) => item.conversation === "owner")!;
+      assert.deepEqual(request.images, ["image/png"]);
+      assert.match(request.text, /What is in this screenshot\?/);
+      assert.match(request.text, /notes\.txt/);
+      const user = (await agent.ownerTranscript(10)).find((item) => item.role === "user")!;
+      assert.equal(user.text, "What is in this screenshot?", "the transcript shows what the owner typed, not image data");
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("owner /send <name> hi → sendChat as owner-agent, hop 0; transcript has user/tool/assistant", async () => {

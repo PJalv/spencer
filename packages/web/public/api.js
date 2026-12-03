@@ -133,6 +133,7 @@ export const api = {
     const link = document.createElement("a"); link.href = url; link.download = name; link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   },
+  ownerAttachmentImage: (id) => request("GET", `/api/owner/attachments/${enc(id)}/image`),
   transferPreview: (tid) => request("GET", `/api/transfers/${enc(tid)}/preview`),
   mcp: () => request("GET", "/api/mcp"),
   saveMcpServer: (name, config) => request("PUT", `/api/mcp/servers/${encodeURIComponent(name)}`, config),

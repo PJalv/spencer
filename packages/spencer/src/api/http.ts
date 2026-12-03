@@ -283,7 +283,7 @@ export class ApiServer {
   private securityHeaders(): Record<string, string> {
     const p = this._port;
     return {
-      "Content-Security-Policy": `default-src 'self'; connect-src 'self' ws://127.0.0.1:${p} ws://localhost:${p}; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-src 'self'; frame-ancestors 'none'`,
+      "Content-Security-Policy": `default-src 'self'; connect-src 'self' ws://127.0.0.1:${p} ws://localhost:${p}; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-src 'self'; frame-ancestors 'none'`,
       "X-Content-Type-Options": "nosniff",
       "Referrer-Policy": "no-referrer",
       "X-Frame-Options": "DENY",
@@ -448,6 +448,13 @@ export class ApiServer {
       } finally {
         this.activeUploads--;
       }
+    }
+
+    let image: RegExpExecArray | null;
+    if ((image = /^\/api\/owner\/attachments\/([A-Za-z0-9-]{1,64})\/image$/.exec(p)) && method === "GET") {
+      const found = await b.ownerAttachments.image(image[1]!);
+      if (!found) throw new HttpError(404, "no such image attachment");
+      return { name: found.name, mimeType: found.mimeType, dataBase64: found.bytes.toString("base64") };
     }
 
     if (p === "/api/owner/messages") {

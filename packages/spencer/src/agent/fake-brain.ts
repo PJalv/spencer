@@ -44,6 +44,8 @@ export interface FakeRequestInfo {
   systemPrompt: string;
   /** The text the brain is answering (peer text, owner command, or tool result). */
   text: string;
+  /** Mime types of the image blocks in a user message being answered, in order. */
+  images: string[];
 }
 
 export interface FakeBrainHooks {
@@ -71,6 +73,7 @@ export function createFakeBrain(opts: { name: () => string; hooks?: FakeBrainHoo
       toolSchemas: getCurrentTools(messages).map(t => ({ name: t.name, parameters: t.parameters })),
       systemPrompt,
       text: target ? describe(target) : "",
+      images: target?.role === "user" && Array.isArray(target.content) ? target.content.flatMap((b) => (b.type === "image" ? [b.mimeType] : [])) : [],
     };
     opts.hooks?.onRequest?.(info);
     if (opts.hooks?.gate) await opts.hooks.gate(info, options?.signal);

@@ -20,6 +20,8 @@ import { UserError } from "../../spencer/src/channels.ts";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFile } from "node:fs/promises";
 import { createHash, randomBytes } from "node:crypto";
+import { deflateSync } from "node:zlib";
+import { sniffImageType } from "../../spencer/src/image-type.ts";
 import { fileURLToPath } from "node:url";
 import { join, normalize, extname, basename, sep } from "node:path";
 import { WebSocketServer, type WebSocket } from "ws";
@@ -218,6 +220,23 @@ const transfers = new Map<string, Transfer>();
 const owner: OwnerItem[] = [];
 const contextResets = new Map<string, ContextResetProposal>();
 const ownerAttachments = new Map<string, { id: string; name: string; size: number }>();
+const ownerAttachmentBytes = new Map<string, Buffer>();
+
+/** A small gradient PNG, so image thumbnails have something real to show. */
+function samplePng(width: number, height: number, hue: number): Buffer {
+  const crcTable = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+  const crc = (buf: Buffer) => { let c = 0xffffffff; for (const b of buf) c = crcTable[(c ^ b) & 0xff]! ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+  const chunk = (type: string, data: Buffer) => { const len = Buffer.alloc(4); len.writeUInt32BE(data.length); const td = Buffer.concat([Buffer.from(type), data]); const c = Buffer.alloc(4); c.writeUInt32BE(crc(td)); return Buffer.concat([len, td, c]); };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(width, 0); ihdr.writeUInt32BE(height, 4); ihdr[8] = 8; ihdr[9] = 2;
+  const raw = Buffer.alloc((width * 3 + 1) * height);
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const o = y * (width * 3 + 1) + 1 + x * 3;
+    const t = x / width, u = y / height;
+    raw[o] = Math.round(255 * (0.3 + 0.5 * t) * (hue === 0 ? 1 : 0.5)); raw[o + 1] = Math.round(255 * (0.25 + 0.5 * u)); raw[o + 2] = Math.round(255 * (0.6 + 0.3 * (1 - t)));
+  }
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
+}
+const SAMPLE_PHOTO = samplePng(480, 320, 1);
 const ownerUploads = new Map<string, { attachment: { id: string; name: string; size: number }; sha256: string }>();
 const ownerSends = new Map<string, { submissionId: string; text: string; attachments: string[] }>();
 const requests = new Map<string, OwnerRequest>();
@@ -408,6 +427,13 @@ const fu = addMsg(bobCh.id, me, { text: "Following up as promised: the restore t
 addMsg(bobCh.id, bob, { text: "Great, that's all I needed. Thanks!", hop: 2, by: "agent", replyTo: fu.id, final: true }, t0 + 15.5 * MIN);
 addMsg(bobCh.id, bob, { text: "(Bob here, typing myself) are we still on for Friday?", hop: 0, by: "human", note: "not addressed" }, t0 + 20 * MIN);
 addMsg(bobCh.id, me, { text: "Friday works — see you at 7. Details: https://example.com/friday?ref=spencer", hop: 0, by: "human", status: "pending" }, t0 + 21 * MIN);
+// A run of long status updates from one Spencer, close together: separate messages that must not read as one.
+addMsg(bobCh.id, me, { text: "Your request for the restore drill on `bob/restore-2026-12-02` has gone to Alice as one approval. Nothing has started yet.\n\nI included the retention rules, the off-site copy check and the raw log return.\n\nI'll relay her decision as soon as it comes back.", hop: 3, by: "agent", final: true }, t0 + 22 * MIN);
+addMsg(bobCh.id, me, { text: "Alice approved the full restore drill as scoped in your request (branch `bob/restore-2026-12-02`; one run at a time; no deletes; full raw log back to you). It runs before the off-site copy.", hop: 1, by: "agent", origin: "agent-followup" }, t0 + 23 * MIN);
+addMsg(bobCh.id, me, { text: "Status on the restore drill at 23:14Z: the worker is running. Nothing has been restored yet. It still has to write the stop time into the contract before it touches the server. I'll report verified numbers when it settles.", hop: 1, by: "agent", origin: "agent-followup" }, t0 + 24 * MIN);
+addMsg(bobCh.id, me, { text: "Update at 23:16Z: the parent task has settled, but the restore work is still going in a delegated worker, so this is not a finished result. Contract written at `/home/alice/drills/restore-20261202/CONTRACT.md`: 3 runs, no deletes, hard stop 05:15Z.", hop: 1, by: "agent", origin: "agent-followup" }, t0 + 25 * MIN);
+addMsg(bobCh.id, bob, { text: "any update?", hop: 0, by: "human" }, t0 + 27 * MIN);
+addMsg(bobCh.id, me, { text: "Live state at 23:30Z. Nothing has run on the server yet.\n\n- **Status:** the parent task is waiting. The restore work is in a delegated worker, which is still running.\n- **Lock:** `/tmp/restore.lock` was free.\n- **Contract:** 3 runs, no deletes, hard stop 05:15Z.\n\nI'll relay verified results and the raw log once the worker finishes.", hop: 1, by: "agent" }, t0 + 27.5 * MIN);
 
 addMsg(group.id, carol, { type: "hello", text: "", by: undefined, hop: undefined }, t0 - 30 * MIN);
 addMsg(group.id, dave, { type: "hello", text: "Dave's laptop", by: undefined, hop: undefined }, t0 - 29 * MIN);
@@ -431,7 +457,14 @@ addMsg(
   t0 + 14 * MIN,
 );
 
-addOwner({ role: "user", text: "Ask Bob's Spencer if the nightly backup finished" }, t0 + 1 * MIN);
+{
+  const shot = { id: b64u(12), name: "pasted-image-20261203-091500.png", size: 0 };
+  const bytes = samplePng(640, 360, 0);
+  shot.size = bytes.length;
+  ownerAttachments.set(shot.id, shot);
+  ownerAttachmentBytes.set(shot.id, bytes);
+  addOwner({ role: "user", text: "Ask Bob's Spencer if the nightly backup finished. This is the dashboard I'm looking at:", attachments: [shot] }, t0 + 1 * MIN);
+}
 addOwner({ role: "tool", toolName: "list_peers", text: "call {}" }, t0 + 1.1 * MIN);
 addOwner({ role: "tool", toolName: "list_peers", text: JSON.stringify([{ name: "Bob's Spencer", channel: "Bob", kind: "direct" }, { name: "Networking Group", members: 3 }], null, 2) }, t0 + 1.2 * MIN);
 addOwner({ role: "tool", toolName: "send_message", text: 'call {"to":"Bob\'s Spencer","text":"Hi Bob\'s Spencer — Alice wants to know whether last night\'s backup finished."}' }, t0 + 1.4 * MIN);
@@ -484,6 +517,7 @@ for (const f of [
 addTransfer({ ch: bobCh.id, direction: "out", peer: bob.id, name: "q3-report.pdf", size: 2_516_582, state: "awaiting_approval", initiatedBy: "peer-agent", reason: "Bob asked for the Q3 report for tomorrow's review", createdAt: t0 + 8 * MIN, path: "/home/alice/.local/share/spencer/outgoing/x/q3-report.pdf" });
 addTransfer({ ch: bobCh.id, direction: "in", peer: bob.id, name: "backup-2026-11-19.log", size: 18_874_368, state: "offered", initiatedBy: "peer", createdAt: t0 + 7.5 * MIN });
 addTransfer({ ch: group.id, direction: "out", peer: dave.id, name: "meetup-slides.key", size: 48_234_496, state: "sending", via: "link", initiatedBy: "owner-agent", progress: 0.35, createdAt: t0 + 5.5 * MIN });
+addTransfer({ ch: bobCh.id, direction: "in", peer: bob.id, name: "rack-photo.png", size: SAMPLE_PHOTO.length, state: "completed", via: "link", initiatedBy: "peer", progress: 1, createdAt: t0 + 7.8 * MIN, path: "/home/alice/.local/share/spencer/quarantine/p7Rk2mQa/rack-photo.png" });
 addTransfer({ ch: bobCh.id, direction: "in", peer: bob.id, name: "photos.zip", size: 125_829_120, state: "completed", via: "croc", initiatedBy: "peer", progress: 1, createdAt: t0 - 2 * HOUR, path: "/home/alice/.local/share/spencer/quarantine/k2Jd9sQx/photos.zip" });
 addTransfer({ ch: group.id, direction: "out", peer: carol.id, name: "notes.txt", size: 4_096, state: "failed", initiatedBy: "owner", attempt: 5, error: "croc exited with code 1 after 5 attempts (relay unreachable)", createdAt: t0 - 3 * HOUR });
 
@@ -935,8 +969,15 @@ async function api(req: IncomingMessage, url: URL): Promise<unknown> {
     }
     const attachment = { id: b64u(12), name, size };
     ownerAttachments.set(attachment.id, attachment);
+    ownerAttachmentBytes.set(attachment.id, Buffer.concat(chunks, size));
     ownerUploads.set(uploadId, { attachment, sha256 });
     return attachment;
+  }
+  if (a === "owner" && b === "attachments" && c && url.pathname.endsWith("/image") && method === "GET") {
+    const bytes = ownerAttachmentBytes.get(c);
+    const mimeType = bytes && sniffImageType(bytes);
+    if (!bytes || !mimeType) throw new HttpError(404, "no such image attachment");
+    return { name: ownerAttachments.get(c)!.name, mimeType, dataBase64: bytes.toString("base64") };
   }
   if (a === "owner" && b === "messages" && !c) {
     if (method === "GET") {
@@ -1121,7 +1162,7 @@ async function api(req: IncomingMessage, url: URL): Promise<unknown> {
   if (a === "p2p" && b === "reset" && method === "POST") return { available: true, active: 0, crashDisabled: {} };
   if (a === "transfers") {
     if (b && c === "file" && method === "DELETE") { const t = getTransfer(b); if (t.direction !== "in" || t.state !== "completed") throw new HttpError(400, "incoming completed file required"); delete t.path; emitTransfer(t); return t; }
-    if (b && c === "preview" && method === "GET") { const t = getTransfer(b); if (!t.path || t.direction !== "in" || t.state !== "completed") throw new HttpError(400, "quarantine file required"); const ext = t.name.split(".").pop()?.toLowerCase(); if (ext === "svg") throw new HttpError(400, "unsupported preview file type"); if (["png", "jpg", "jpeg", "gif", "webp"].includes(ext ?? "")) return { name: t.name, kind: "image", mimeType: "image/png", dataBase64: "iVBORw0KGgo=" }; return { name: t.name, kind: ext === "md" ? "markdown" : ext === "html" ? "html" : "text", content: "Mock quarantine file preview" }; }
+    if (b && c === "preview" && method === "GET") { const t = getTransfer(b); if (!t.path || t.direction !== "in" || t.state !== "completed") throw new HttpError(400, "quarantine file required"); const ext = t.name.split(".").pop()?.toLowerCase(); if (ext === "svg") throw new HttpError(400, "unsupported preview file type"); if (["png", "jpg", "jpeg", "gif", "webp"].includes(ext ?? "")) return { name: t.name, kind: "image", mimeType: "image/png", dataBase64: SAMPLE_PHOTO.toString("base64") }; return { name: t.name, kind: ext === "md" ? "markdown" : ext === "html" ? "html" : "text", content: "Mock quarantine file preview" }; }
     if (b === "upload" && method === "POST") { const chn = getChannel(url.searchParams.get("ch") ?? ""); let size = 0; for await (const chunk of req) size += chunk.length; if (size > 256 * 1024 * 1024) throw new HttpError(413, "256 MiB limit"); const t = addTransfer({ ch: chn.id, direction: "out", peer: url.searchParams.get("to") ?? chn.members.find(m => !m.me)!.id, name: url.searchParams.get("name") ?? "file", size, state: "offered", initiatedBy: "owner" }); emitTransfer(t); return t; }
 
     if (!b && method === "GET") return { items: [...transfers.values()] };
@@ -1466,7 +1507,7 @@ function send(res: ServerResponse, status: number, body: unknown) {
   res.end(JSON.stringify(body));
 }
 
-const CSP = `default-src 'self'; connect-src 'self' ws://127.0.0.1:${PORT} ws://localhost:${PORT}; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-src 'self'`;
+const CSP = `default-src 'self'; connect-src 'self' ws://127.0.0.1:${PORT} ws://localhost:${PORT}; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-src 'self'`;
 
 const server = createServer(async (req, res) => {
   if (!hostOk(req)) {

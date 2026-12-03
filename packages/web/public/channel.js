@@ -7,7 +7,7 @@ import { api, attempt, toast } from "./api.js";
 import { S, on, isConversation, setConversation, setMessages, upsertTransfer, upsertChannel, removeChannel, markRead, peers, channelTitle, allMcpTools, workingIn, workingOf, typingIn, presenceOf, memberName, pendingContextReset, upsertContextReset } from "./state.js";
 import { markdown } from "./md.js";
 import { joinModal } from "./invites.js";
-import { inviteLinks, suppressQuietNotice } from "./chat-polish.js";
+import { inviteLinks, suppressQuietNotice, continuesTurn } from "./chat-polish.js";
 import { viewHeader, composer, SEND_HINT, stage, skeleton, emptyState, trace, mark, presenceInfo, activityLine, followupList } from "./common.js";
 import { transferCard } from "./transfers.js";
 import { openModal, field } from "./modal.js";
@@ -17,6 +17,7 @@ import { draftFileError, hasDraftFile, uploadDraftBatch } from "./draft-batch.js
 import { createFilePicker, createDraftRecipientSelect, createDraftRemoveButton, refreshDraftRecipientOptions, scrollAfterAcceptedFile } from "./draft-dom.js";
 import { clearSentDraftsWhenNoWork, discardEmptyChannelDraftState, getChannelDraftState, markUploadFailure, releaseRecipientAfterDefiniteFailure, removeDraft, resolveUploadSuccess, selectDraftRecipient } from "./draft-state.js";
 import { timelineItems } from "./timeline-order.js";
+import { attachPastedFiles, draftIcon, releaseDraftIcon, rememberTransferImage } from "./images.js";
 
 const NOTE_LABEL = {
   "not addressed": "Your Spencer stayed quiet: it was not addressed.",
@@ -30,8 +31,6 @@ const NOTE_LABEL = {
   "out of messages": "Your Spencer stayed quiet: it used all its messages in this conversation.",
   "not in this conversation": "Your Spencer stayed quiet: this conversation is over or it is not part of it.",
 };
-/** Consecutive turns by the same speaker within this window share one header. */
-const GROUP_MS = 5 * 60_000;
 const MAX_DRAFT_FILES = 10;
 const MAX_DRAFT_BYTES = 512 * 1024 * 1024;
 const MAX_FILE_BYTES = 256 * 1024 * 1024;
@@ -720,6 +719,7 @@ export function channelView(main, chId) {
             draft.error = "";
             resolveUploadSuccess(draft);
             draft.transfer = transfer;
+            rememberTransferImage(transfer?.tid, draft.file);
             upsertTransfer(transfer);
             renderDrafts();
             scrollAfterAcceptedFile(draftState.scrollers, text);
@@ -741,7 +741,7 @@ export function channelView(main, chId) {
           }
           return false;
         }
-        for (let i = drafts.length - 1; i >= 0; i--) if (drafts[i].status === "sent") drafts.splice(i, 1);
+        for (let i = drafts.length - 1; i >= 0; i--) if (drafts[i].status === "sent") releaseDraftIcon(drafts.splice(i, 1)[0]);
         clearSentDraftsWhenNoWork(draftState);
         renderDrafts();
         comp.sync();
@@ -794,10 +794,10 @@ export function channelView(main, chId) {
     draftBox.hidden = drafts.length === 0;
     if (recipientSelect) recipientSelect.disabled = draftState.recipientLocked;
     const nodes = drafts.map((d) => h("div.draft-attachment", null,
-      icon("file", 16),
+      draftIcon(d),
       h("span.draft-name", { title: d.file.name }, d.file.name),
       h("span.draft-state", { role: "status", "aria-live": "polite", title: d.error || "" }, d.status === "uploading" ? `Uploading ${d.progress ?? 0}%` : d.status === "queued" ? "Waiting to upload" : d.status === "failed" ? (d.outcomeUnknown ? "Outcome unknown · Retry same recipient" : "Failed · Send to retry") : d.status === "sent" ? (d.transfer?.state === "awaiting_approval" ? "Waiting for approval" : "Offered") : "Ready to send"),
-      createDraftRemoveButton(d, () => { if (!removeDraft(draftState, d)) return; renderDrafts(); comp.sync(); }),
+      createDraftRemoveButton(d, () => { if (!removeDraft(draftState, d)) return; releaseDraftIcon(d); renderDrafts(); comp.sync(); }),
     ));
     draftList.replaceChildren(...nodes);
     if (recipientSelect) recipientSelect.hidden = drafts.length === 0;
@@ -866,6 +866,7 @@ export function channelView(main, chId) {
     comp.sync();
   };
   comp.form.append(fileInput);
+  attachPastedFiles(comp.input, addFiles);
   comp.form.addEventListener("dragover", (e) => {
     if (!hasDraggedFiles(e)) return;
     e.preventDefault();
@@ -1060,9 +1061,8 @@ export function channelView(main, chId) {
       else {
         const m = it.m;
         const pm = prev?.m?.type === "chat" ? prev.m : null;
-        const sameSpeaker = pm && pm.from === m.from && (pm.by ?? "") === (m.by ?? "") && m.ts - pm.ts < GROUP_MS;
         const repliesToPrev = pm && m.replyTo === pm.id;
-        nodes.push(messageRow(c, m, byId, names, myNames, !!sameSpeaker && (!m.replyTo || repliesToPrev), !!repliesToPrev, c.kind === "group" && suppressQuietNotice(pm, m)));
+        nodes.push(messageRow(c, m, byId, names, myNames, continuesTurn(pm, m), !!repliesToPrev, c.kind === "group" && suppressQuietNotice(pm, m)));
       }
       prev = it;
     }
