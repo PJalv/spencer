@@ -8,6 +8,7 @@
  *  - reports all of it as `ModelStatus` (GET /api/model and `model` events).
  */
 import type { Models } from "@earendil-works/pi-ai";
+import { createHash } from "node:crypto";
 import { rememberableCustomProviderSetup, type CustomProviderSetup, type ModelConfig, type ThinkingLevel } from "../config.ts";
 import type { CoreServices, LoginState, ModelProviderOption, ModelStatus, ProviderAuthOptions, SetModelOptions } from "../contracts.ts";
 import {
@@ -27,6 +28,7 @@ import {
   type CopilotKeyring,
 } from "./copilot.ts";
 import { FileCredentialStore } from "./credentials.ts";
+import { CustomModelsError, fetchCustomProviderModels, type DiscoveredCustomModel } from "./custom-models.ts";
 import type { FakeBrainHooks } from "./fake-brain.ts";
 import { defaultApiKeyEnvFor, loadBuiltinProvider, PICKER_PROVIDERS, setupModels, withExtraModel, type ModelSetup } from "./models.ts";
 import { BUILTIN_PROVIDERS } from "./providers.ts";
@@ -53,6 +55,20 @@ function copilotModelConfig(modelId: string, thinking: string | undefined): Mode
   return { provider: COPILOT_PROVIDER, modelId, ...(level ? { thinking: level } : {}) } as ModelConfig;
 }
 
+/**
+ * A short, one-way tag for a credential: enough to notice that it changed (so a model list is not reused for another
+ * key), never enough to reveal it. It is only ever compared in memory, never logged, shown, or returned.
+ */
+function credentialTag(secret: string): string {
+  return createHash("sha256").update(secret).digest("hex").slice(0, 12);
+}
+
+/** A URL the page may show: only one that is safe to remember (no user info, query string, or fragment). */
+function displayableEndpoint(url: string | undefined): string | undefined {
+  if (!url) return undefined;
+  return rememberableCustomProviderSetup({ baseUrl: url, authMode: "keyless", ready: true })?.baseUrl;
+}
+
 function normalizeHttpUrl(raw: string): string {
   let u: URL;
   try {
@@ -62,6 +78,16 @@ function normalizeHttpUrl(raw: string): string {
   }
   if (u.protocol !== "http:" && u.protocol !== "https:") throw new ModelError(400, "baseUrl must use http:// or https://");
   return raw.trim();
+}
+
+/** The last model list an OpenAI-compatible endpoint advertised, and the endpoint/credential it belongs to. */
+interface CustomModelsCache {
+  baseUrl: string;
+  /** A fingerprint such as `saved`, `env:MY_KEY`, `keyless` — never the key itself. */
+  auth: string;
+  models: DiscoveredCustomModel[];
+  modelsRefreshedAt?: number;
+  modelsError?: string;
 }
 
 export interface ModelManagerOptions {
@@ -89,8 +115,15 @@ export class ModelManager {
   private catalog: { id: string; name: string; reasoning?: boolean }[] = [];
   private catalogs = new Map<string, { name: string; models: { id: string; name: string; reasoning?: boolean }[] }>();
   private savedKeys = new Set<string>();
+  /** Bumped whenever the custom provider's saved key is written or removed; part of the discovery cache key. */
+  private savedKeyGeneration = 0;
+  /** Bumped whenever the custom endpoint setup or its credential changes; shown to the UI to spot a late answer. */
+  private customSetupRevision = 0;
   private copilot: CopilotCredential | undefined;
   private copilotModelsError: string | undefined;
+  private customCache: CustomModelsCache | undefined;
+  private customRefresh: AbortController | undefined;
+  private customSeq = 0;
   private refreshAbort: AbortController | undefined;
   private signIn: (LoginState & { abort?: AbortController }) | undefined;
   private stopped = false;
@@ -144,6 +177,7 @@ export class ModelManager {
     this.stopped = true;
     this.signIn?.abort?.abort(new Error("stopping"));
     this.refreshAbort?.abort(new Error("stopping"));
+    this.customRefresh?.abort(new Error("stopping"));
   }
 
   models(): Models | undefined {
@@ -210,10 +244,10 @@ export class ModelManager {
     const previous = this.opts.core.config().customProvider;
     const currentSetup = rememberableCustomProviderSetup({ baseUrl: custom.baseUrl, modelId: custom.modelId, authMode: "unavailable", ready: false });
     const sameEndpoint = previous?.baseUrl === currentSetup?.baseUrl;
-    const hasLiteralKey = typeof custom.apiKey === "string" && custom.apiKey.length > 0;
+    const hasLiteralKey = typeof custom.apiKey === "string" && custom.apiKey.trim().length > 0;
     const apiKeyEnv = clearApiKeyEnv ? undefined : custom.apiKeyEnv ?? (sameEndpoint && previous?.authMode === "credentialed" ? previous.apiKeyEnv : undefined);
     const authMode = hasLiteralKey
-      ? "unavailable"
+      ? "credentialed"
       : preserveCredentialed || apiKeyEnv || this.savedKeys.has("openai-compatible")
         ? "credentialed"
         : explicitlyConfigured
@@ -236,11 +270,193 @@ export class ModelManager {
   private hasCustomCredentials(setup: CustomProviderSetup): boolean {
     if (setup.authMode === "keyless") return true;
     if (setup.authMode !== "credentialed") return false;
-    return this.savedKeys.has("openai-compatible") || Boolean(setup.apiKeyEnv && process.env[setup.apiKeyEnv]);
+    if (this.savedKeys.has("openai-compatible") || Boolean(setup.apiKeyEnv && process.env[setup.apiKeyEnv])) return true;
+    // A literal key in config.json for this same endpoint already works for inference; the page just cannot manage it.
+    const model = this.opts.core.config().model as { provider: string; baseUrl?: string; apiKey?: string };
+    return model.provider === "openai-compatible" && model.baseUrl === setup.baseUrl && !!model.apiKey?.trim();
   }
 
   private customSetupForSave(current: ModelConfig): CustomProviderSetup | undefined {
     return this.opts.core.config().customProvider ?? (current.provider === "openai-compatible" ? this.customSetupFromModel(current, !!this.setup?.ref) : undefined);
+  }
+
+  /**
+   * The endpoint model discovery asks and a fingerprint of the credential it would use (never the key itself), so a
+   * cached list is dropped as soon as the endpoint, the credential, or the way it authenticates changes.
+   */
+  private customEndpointState(): { baseUrl: string; auth: string; apiKey?: string; apiKeyEnv?: string } | undefined {
+    const cfg = this.opts.core.config();
+    const model = cfg.model as { provider: string; baseUrl?: string; apiKey?: string; apiKeyEnv?: string };
+    const active = model.provider === "openai-compatible" ? model : undefined;
+    const remembered = cfg.customProvider;
+    const baseUrl = remembered?.baseUrl ?? active?.baseUrl;
+    if (!baseUrl) return undefined;
+    const apiKeyEnv = remembered ? (remembered.authMode === "credentialed" ? remembered.apiKeyEnv : undefined) : active?.apiKeyEnv;
+    // The owner declared this endpoint keyless: send no credential at all. A key saved afterwards is newer and wins.
+    if (remembered?.authMode === "keyless" && !this.savedKeys.has("openai-compatible")) return { baseUrl, auth: "keyless" };
+    // A literal key in config.json belongs to the endpoint it was configured with: never send it to another one. When it
+    // is this endpoint's, discovery uses exactly what inference uses (models.ts resolveKey reads the literal first), so
+    // an advertised list never comes from a different credential than the one that runs the model.
+    const literal = active?.apiKey?.trim();
+    if (literal && active?.baseUrl === baseUrl) {
+      return { baseUrl, auth: `literal:${credentialTag(literal)}`, apiKey: literal, ...(apiKeyEnv ? { apiKeyEnv } : {}) };
+    }
+    if (this.savedKeys.has("openai-compatible")) {
+      return { baseUrl, auth: `saved:${this.savedKeyGeneration}`, ...(apiKeyEnv ? { apiKeyEnv } : {}) };
+    }
+    const envValue = apiKeyEnv ? process.env[apiKeyEnv]?.trim() : undefined;
+    if (envValue) return { baseUrl, auth: `env:${apiKeyEnv}:${credentialTag(envValue)}`, apiKey: envValue, apiKeyEnv };
+    return { baseUrl, auth: remembered || apiKeyEnv ? "unavailable" : "keyless", ...(apiKeyEnv ? { apiKeyEnv } : {}) };
+  }
+
+  /**
+   * The remembered setup implied by the credential this endpoint actually resolves (the one discovery and inference
+   * use), so a status or a remembered keyless state can never disagree with it.
+   */
+  private customSetupForState(baseUrl: string): CustomProviderSetup | undefined {
+    const state = this.customEndpointState();
+    if (!state || state.baseUrl !== baseUrl) return undefined;
+    const previous = this.opts.core.config().customProvider;
+    const keyless = state.auth === "keyless";
+    const available = state.auth !== "unavailable";
+    return rememberableCustomProviderSetup({
+      baseUrl: state.baseUrl,
+      ...(previous?.baseUrl === state.baseUrl && previous.modelId ? { modelId: previous.modelId } : {}),
+      ...(state.apiKeyEnv && !keyless ? { apiKeyEnv: state.apiKeyEnv } : {}),
+      authMode: keyless ? "keyless" : available || state.apiKeyEnv ? "credentialed" : "unavailable",
+      ready: keyless || available,
+    });
+  }
+
+  /** The advertised models for the current endpoint, when the cached list still belongs to it and its credential. */
+  private customDiscovery(): { models: DiscoveredCustomModel[]; modelsRefreshedAt?: number; modelsError?: string } {
+    const state = this.customEndpointState();
+    const cache = this.customCache;
+    if (!state || !cache || cache.baseUrl !== state.baseUrl || cache.auth !== state.auth) return { models: [] };
+    return {
+      models: cache.models,
+      ...(cache.modelsRefreshedAt ? { modelsRefreshedAt: cache.modelsRefreshedAt } : {}),
+      ...(cache.modelsError ? { modelsError: cache.modelsError } : {}),
+    };
+  }
+
+  /**
+   * Asks the configured OpenAI-compatible endpoint for its model list (`GET <baseUrl>/models`).
+   *
+   * Deliberate only: the Model page calls it when the owner picks this provider or presses Refresh. A response that
+   * arrives after the endpoint or its credential changed is dropped, so it can never fill the picker with another
+   * endpoint's models. A failure keeps the last list (if it was this endpoint's) and reports why.
+   */
+  async refreshCustomModels(): Promise<ModelStatus> {
+    const state = this.customEndpointState();
+    if (!state) throw new ModelError(409, "Add an OpenAI-compatible endpoint first.");
+    if (state.auth === "unavailable") {
+      throw new ModelError(409, "Set up access to this endpoint first: save an API key, name its environment variable, or mark it keyless.");
+    }
+    this.customRefresh?.abort(new Error("superseded"));
+    const abort = new AbortController();
+    this.customRefresh = abort;
+    const seq = ++this.customSeq;
+    const sameEndpoint = () => {
+      const now = this.customEndpointState();
+      return !!now && now.baseUrl === state.baseUrl && now.auth === state.auth;
+    };
+    try {
+      // Reading the saved key is asynchronous: the owner may change the setup, replace the key, or stop Spencer in the
+      // meantime. The request generation is registered first, so a change during the read both aborts and is noticed.
+      const savedKey = state.auth.startsWith("saved:") ? await this.savedCustomKey() : undefined;
+      if (this.stopped || abort.signal.aborted || seq !== this.customSeq || !sameEndpoint()) return this.status();
+      const apiKey = savedKey ?? state.apiKey;
+      const models = await fetchCustomProviderModels({ baseUrl: state.baseUrl, ...(apiKey ? { apiKey } : {}) }, { signal: abort.signal });
+      if (this.stopped || abort.signal.aborted || seq !== this.customSeq || !sameEndpoint()) return this.status();
+      this.customCache = { baseUrl: state.baseUrl, auth: state.auth, models, modelsRefreshedAt: Date.now() };
+      this.opts.log(`OpenAI-compatible endpoint ${state.baseUrl} lists ${models.length} models`);
+    } catch (e) {
+      if (this.stopped || abort.signal.aborted || seq !== this.customSeq || !sameEndpoint()) return this.status();
+      const message = e instanceof CustomModelsError ? e.message : `could not list this endpoint's models: ${e instanceof Error ? e.message : String(e)}`;
+      const kept = this.customCache?.baseUrl === state.baseUrl && this.customCache.auth === state.auth ? this.customCache.models : [];
+      this.customCache = { baseUrl: state.baseUrl, auth: state.auth, models: kept, modelsError: message };
+      this.opts.log(`OpenAI-compatible model discovery failed: ${message}`);
+    } finally {
+      if (this.customRefresh === abort) this.customRefresh = undefined;
+    }
+    return this.status();
+  }
+
+  /**
+   * Whether a request names a replacement credential for this endpoint. A clear does not: once the saved key or the
+   * association is gone, a literal key wins in discovery and inference alike, so deleting it would only lose it.
+   */
+  private replacesCredential(opts: SetModelOptions, currentApiKeyEnv: string | undefined): boolean {
+    const namedEnv = typeof opts.apiKeyEnv === "string" && opts.apiKeyEnv.trim() ? opts.apiKeyEnv.trim() : undefined;
+    return !!opts.apiKey?.trim() || (namedEnv !== undefined && namedEnv !== currentApiKeyEnv);
+  }
+
+  /**
+   * Reconciles the custom model configurations with the credential the owner just saved for this endpoint, without
+   * changing which model is selected: a literal key or an environment association that the save replaced would keep
+   * shadowing it, because models.ts resolveKey reads the literal and then the environment variable, independently of
+   * the remembered setup. Both the main and the Conversations model are covered. Returns whether anything changed
+   * (and therefore whether the runtime needs a rebuild).
+   */
+  private reconcileCustomCredential(
+    baseUrl: string,
+    change: { replace: boolean; keyless: boolean; clearEnv: boolean; apiKeyEnv?: string },
+    skip?: "model" | "conversationModel",
+  ): boolean {
+    if (!change.replace && !change.keyless && !change.clearEnv) return false;
+    const plan = (candidate: unknown): ModelConfig | undefined => {
+      const current = candidate as (ModelConfig & { provider?: string; baseUrl?: string; apiKey?: string; apiKeyEnv?: string }) | undefined;
+      if (!current || current.provider !== "openai-compatible" || current.baseUrl !== baseUrl) return undefined;
+      const dropLiteral = (change.replace || change.keyless) && !!current.apiKey?.trim();
+      // An explicit keyless setup or a cleared association both mean "no environment variable", whatever is saved.
+      const nextEnv = change.keyless || change.clearEnv ? undefined : change.apiKeyEnv ?? current.apiKeyEnv;
+      if (!dropLiteral && nextEnv === current.apiKeyEnv) return undefined;
+      const next = { ...current } as ModelConfig & { apiKey?: string; apiKeyEnv?: string };
+      // Clearing an association says nothing about a literal key: it stays unless the credential was really replaced.
+      if (dropLiteral) delete next.apiKey;
+      if (nextEnv) next.apiKeyEnv = nextEnv;
+      else delete next.apiKeyEnv;
+      return next;
+    };
+
+    const config = this.opts.core.config();
+    const nextMain = skip === "model" ? undefined : plan(config.model);
+    const nextConversation = skip === "conversationModel" ? undefined : plan(config.conversationModel);
+    if (nextMain && this.opts.core.saveModel) this.opts.core.saveModel(nextMain);
+    if (nextConversation && this.opts.core.saveConversationModel) this.opts.core.saveConversationModel(nextConversation);
+    const changed = [nextMain, nextConversation].filter(Boolean).length;
+    if (changed) {
+      this.opts.log(
+        `aligned ${changed === 2 ? "the active and Conversations models" : "a model"} with the credential just saved, ` +
+          "so a literal key or environment association cannot shadow it",
+      );
+    }
+    return changed > 0;
+  }
+
+  private async savedCustomKey(): Promise<string | undefined> {
+    const saved = await this.credentials.read("openai-compatible");
+    // Trimmed, because HTTP strips surrounding whitespace from the header: the header and the echo filter must agree.
+    return saved?.type === "api_key" && typeof saved.key === "string" && saved.key.trim() ? saved.key.trim() : undefined;
+  }
+
+  /**
+   * The custom endpoint or its credential changed: drop the list it produced and ignore any answer still in flight, so
+   * the previous endpoint's or account's models cannot outlive or outrun the change.
+   */
+  private forgetCustomModels(): void {
+    this.customCache = undefined;
+    this.customRefresh?.abort(new Error("custom provider setup changed"));
+    this.customRefresh = undefined;
+    this.customSeq++;
+    this.customSetupRevision++;
+  }
+
+  /** A saved key for the custom provider was written or removed. */
+  private customKeyChanged(): void {
+    this.savedKeyGeneration++;
+    this.forgetCustomModels();
   }
 
   private emit(): void {
@@ -282,6 +498,7 @@ export class ModelManager {
           : undefined);
         const status = customSetup ? { ...customSetup, ready: customSetup.ready && this.hasCustomCredentials(customSetup) } : undefined;
         const envName = status?.apiKeyEnv ?? (cur.provider === p.id ? cur.apiKeyEnv : undefined);
+        const discovery = this.customDiscovery();
         return {
           id: p.id,
           name: p.name,
@@ -289,7 +506,10 @@ export class ModelManager {
           ...(status ? { customSetup: status } : {}),
           hasEnvKey: envName ? Boolean(process.env[envName]) : false,
           hasSavedKey: this.savedKeys.has(p.id),
-          models: [],
+          setupRevision: this.customSetupRevision,
+          models: discovery.models,
+          ...(discovery.modelsRefreshedAt ? { modelsRefreshedAt: discovery.modelsRefreshedAt } : {}),
+          ...(discovery.modelsError ? { modelsError: discovery.modelsError } : {}),
         };
       }
       const envName = cur.provider === p.id && cur.apiKeyEnv ? cur.apiKeyEnv : p.defaultApiKeyEnv;
@@ -331,7 +551,13 @@ export class ModelManager {
       provider: m.provider,
       ...(m.modelId ? { modelId: m.modelId } : {}),
       ...(m.thinking ? { thinking: m.thinking } : {}),
-      ...(m.baseUrl ? { baseUrl: m.baseUrl } : {}),
+      ...(m.provider === "openai-compatible"
+        ? displayableEndpoint(m.baseUrl)
+          ? { baseUrl: displayableEndpoint(m.baseUrl) }
+          : {}
+        : m.baseUrl
+          ? { baseUrl: m.baseUrl }
+          : {}),
       ...(m.apiKeyEnv ? { apiKeyEnv: m.apiKeyEnv } : {}),
       ready: !!this.setup?.ref,
       ...(this.setup?.error ? { error: this.setup.error } : {}),
@@ -360,7 +586,13 @@ export class ModelManager {
         provider: c.provider,
         ...(c.modelId ? { modelId: c.modelId } : {}),
         ...(c.thinking ? { thinking: c.thinking } : {}),
-        ...(c.baseUrl ? { baseUrl: c.baseUrl } : {}),
+        ...(c.provider === "openai-compatible"
+          ? displayableEndpoint(c.baseUrl)
+            ? { baseUrl: displayableEndpoint(c.baseUrl) }
+            : {}
+          : c.baseUrl
+            ? { baseUrl: c.baseUrl }
+            : {}),
         ...(c.apiKeyEnv ? { apiKeyEnv: c.apiKeyEnv } : {}),
         ready: !!this.convSetup?.ref,
         ...(this.convSetup?.error ? { error: this.convSetup.error } : {}),
@@ -420,6 +652,7 @@ export class ModelManager {
       this.savedKeys.add(prov);
       credentialChanged = true;
     }
+    if (credentialChanged && prov === "openai-compatible") this.customKeyChanged();
 
     if (isCustom) {
       const sameEndpoint = existingCustom?.baseUrl === savedBaseUrl;
@@ -428,18 +661,34 @@ export class ModelManager {
       const hasEnvKey = !!envName && !!process.env[envName];
       const explicitlyKeyless = opts.clearApiKeyEnv === true && !hasSavedKey && !envName;
       const preserveKeyless = opts.clearApiKeyEnv !== true && sameEndpoint && existingCustom?.authMode === "keyless" && !hasSavedKey && !envName;
+      const active = this.opts.core.config().model as { provider?: string; baseUrl?: string; apiKey?: string };
+      const survivingLiteral = active.provider === "openai-compatible" && active.baseUrl === savedBaseUrl && !!active.apiKey?.trim();
       const authMode = explicitlyKeyless || preserveKeyless
         ? "keyless"
-        : hasSavedKey || envName ? "credentialed" : "unavailable";
+        : hasSavedKey || envName || survivingLiteral ? "credentialed" : "unavailable";
       const setup = rememberableCustomProviderSetup({
         baseUrl: savedBaseUrl,
         ...(sameEndpoint && existingCustom?.modelId ? { modelId: existingCustom.modelId } : {}),
         ...(authMode === "credentialed" && envName ? { apiKeyEnv: envName } : {}),
         authMode,
-        ready: authMode === "keyless" || (authMode === "credentialed" && (hasSavedKey || hasEnvKey)),
+        // A literal key that survived the save still authenticates this endpoint, so it stays selectable and refreshable.
+        ready: authMode === "keyless" || (authMode === "credentialed" && (hasSavedKey || hasEnvKey || survivingLiteral)),
       });
       if (!setup) throw new ModelError(400, "invalid custom provider setup");
+      const changedSetup = existingCustom?.baseUrl !== setup.baseUrl || existingCustom?.authMode !== setup.authMode || existingCustom?.apiKeyEnv !== setup.apiKeyEnv;
       this.opts.core.saveCustomProvider!(setup);
+      // The owner just said what this endpoint's credential is, so a literal key in config.json for the same endpoint
+      // must not keep shadowing it (models.ts resolveKey reads the literal first, and so does discovery).
+      const endpointUrl = savedBaseUrl;
+      if (!endpointUrl) throw new ModelError(400, 'baseUrl is required for "openai-compatible" setup');
+      const reconciled = this.reconcileCustomCredential(endpointUrl, {
+        replace: this.replacesCredential(opts, existingCustom?.apiKeyEnv),
+        keyless: explicitlyKeyless,
+        clearEnv: opts.clearApiKeyEnv === true,
+        ...(apiKeyEnv ? { apiKeyEnv } : {}),
+      });
+      if (reconciled) credentialChanged = true;
+      if (changedSetup) this.forgetCustomModels();
     }
 
     if (credentialChanged && (current.provider === prov || conversation?.provider === prov)) {
@@ -458,7 +707,24 @@ export class ModelManager {
     const customProvider = provider === "openai-compatible"
       ? this.customSetupFromModel(next, false, true, clearedCustomKey, opts.clearApiKeyEnv === true)
       : this.customSetupForSave(current);
+    const discoveryBefore = this.customEndpointState();
     this.save(next, customProvider ?? null);
+    if (provider === "openai-compatible") {
+      // The credential is shared by both models on this endpoint, so the other one must not keep shadowing it.
+      const switched = next as Extract<ModelConfig, { provider: "openai-compatible" }>;
+      this.reconcileCustomCredential(switched.baseUrl, {
+        replace: this.replacesCredential(opts, (current as { apiKeyEnv?: string }).apiKeyEnv),
+        keyless: customProvider?.authMode === "keyless",
+        clearEnv: opts.clearApiKeyEnv === true,
+        ...(customProvider?.apiKeyEnv ? { apiKeyEnv: customProvider.apiKeyEnv } : {}),
+      }, "model");
+    }
+    const discoveryAfter = this.customEndpointState();
+    // Any change of the endpoint or of the credential discovery would use invalidates the list and answers in flight,
+    // including a Switch away from a literal-key custom model (its literal stops applying to the endpoint).
+    if (discoveryBefore?.baseUrl !== discoveryAfter?.baseUrl || discoveryBefore?.auth !== discoveryAfter?.auth) {
+      this.forgetCustomModels();
+    }
     await this.reload(provider === "openai-compatible" ? {
       rememberCustomSetup: true,
       preserveCredentialed: clearedCustomKey,
@@ -474,8 +740,39 @@ export class ModelManager {
       this.opts.core.saveConversationModel(undefined);
     } else {
       const cfg = this.opts.core.config();
+      const current = cfg.conversationModel;
       const next = await this.modelConfig(provider, modelId, opts, cfg.conversationModel ?? cfg.model);
       this.opts.core.saveConversationModel(next);
+      if (provider === "openai-compatible") {
+        const switched = next as Extract<ModelConfig, { provider: "openai-compatible" }> & { apiKey?: string };
+        const discoveryBefore = this.customEndpointState();
+        const replaced = this.replacesCredential(opts, (current as { apiKeyEnv?: string } | undefined)?.apiKeyEnv);
+        // The endpoint's remembered setup is shared with the main model: a credential named here must reach discovery
+        // too, or a remembered keyless or old association would decide what discovery sends.
+        if (replaced || opts.clearApiKey === true || opts.clearApiKeyEnv === true) {
+          // A credential named by this request is what inference for this model will use, so it decides the setup. A
+          // clear leaves the endpoint state authoritative, because it can see a surviving main-model literal.
+          const setup = replaced
+            ? this.customSetupFromModel(
+                switched,
+                !!switched.apiKey?.trim() || (!!switched.apiKeyEnv && !!process.env[switched.apiKeyEnv]) || this.savedKeys.has("openai-compatible"),
+                true,
+                false,
+                opts.clearApiKeyEnv === true,
+              )
+            : this.customSetupForState(switched.baseUrl);
+          if (setup) this.opts.core.saveCustomProvider?.(setup);
+        }
+        // Same shared credential as the main model: a replacement here must not leave a literal key shadowing it.
+        this.reconcileCustomCredential(switched.baseUrl, {
+          replace: replaced,
+          keyless: false,
+          clearEnv: opts.clearApiKeyEnv === true,
+          ...(switched.apiKeyEnv ? { apiKeyEnv: switched.apiKeyEnv } : {}),
+        }, "conversationModel");
+        const discoveryAfter = this.customEndpointState();
+        if (discoveryBefore?.auth !== discoveryAfter?.auth) this.forgetCustomModels();
+      }
     }
     await this.reload();
     return this.status();
@@ -506,16 +803,26 @@ export class ModelManager {
       apiKeyEnv?: string;
     };
 
-    const updateKey = async (target: string) => {
+    const updateKey = async (target: string): Promise<boolean> => {
       if (opts.clearApiKey) {
+        const existed = this.savedKeys.has(target);
         await this.credentials.delete(target);
         this.savedKeys.delete(target);
-      } else if (typeof opts.apiKey === "string" && opts.apiKey.trim()) {
+        return existed;
+      }
+      if (typeof opts.apiKey === "string" && opts.apiKey.trim()) {
         await this.credentials.modify(target, async () => ({ type: "api_key", key: opts.apiKey!.trim() }));
         this.savedKeys.add(target);
+        return true;
       }
+      return false;
+    };
+    // A new or removed key for the custom provider makes the old account's advertised list wrong.
+    const replaceKey = async (target: string) => {
+      if (await updateKey(target) && target === "openai-compatible") this.customKeyChanged();
     };
 
+    const hadSavedKey = this.savedKeys.has(prov);
     let next: ModelConfig;
     if (prov === COPILOT_PROVIDER) {
       if (!this.copilot) throw new ModelError(409, "Sign in to GitHub Copilot first.");
@@ -525,7 +832,7 @@ export class ModelManager {
     } else if (prov === "openai-compatible") {
       const url = baseUrl ?? (current.provider === "openai-compatible" ? current.baseUrl : undefined);
       if (!url) throw new ModelError(400, 'baseUrl is required for "openai-compatible"');
-      await updateKey(prov);
+      await replaceKey(prov);
       const remembered = this.opts.core.config().customProvider;
       const rememberedKeyless = remembered?.baseUrl === url && remembered.authMode === "keyless";
       const env = opts.clearApiKeyEnv === true
@@ -534,10 +841,19 @@ export class ModelManager {
           (current.provider === "openai-compatible" && current.baseUrl === url ? current.apiKeyEnv : undefined) ??
           (remembered?.baseUrl === url ? remembered.apiKeyEnv : undefined));
       const thinking = opts.thinking ?? (current.provider === "openai-compatible" ? current.thinking : undefined);
+      // A literal key in config.json stays with its endpoint when switching models, unless this call names a
+      // replacement (a new saved key, an env var, or clearing them): then the literal must go, or inference would keep
+      // using it while discovery and the page use the new credential.
+      const currentEnv = current.provider === "openai-compatible" && current.baseUrl === url ? current.apiKeyEnv : undefined;
+      const replaceCredential = this.replacesCredential(opts, currentEnv);
+      const literalKey = current.provider === "openai-compatible" && current.baseUrl === url && !replaceCredential
+        ? (current as { apiKey?: string }).apiKey
+        : undefined;
       next = {
         provider: "openai-compatible",
         baseUrl: url,
         modelId: mid,
+        ...(literalKey ? { apiKey: literalKey } : {}),
         ...(env ? { apiKeyEnv: env } : {}),
         ...(thinking && thinking !== "off" ? { thinking } : {}),
       };
@@ -545,7 +861,7 @@ export class ModelManager {
       const cat = await this.ensureCatalog(prov);
       if (!cat) throw new ModelError(400, `unknown model provider "${prov}"`);
       if (!cat.models.some((m) => m.id === mid)) throw new ModelError(400, `provider "${prov}" has no model "${mid}"`);
-      await updateKey(prov);
+      await replaceKey(prov);
       const defEnv = defaultApiKeyEnvFor(prov);
       const env = apiKeyEnv ?? (current.provider === prov ? current.apiKeyEnv : undefined) ?? (this.savedKeys.has(prov) ? undefined : defEnv);
       const url = baseUrl ?? (current.provider === prov && opts.baseUrl === undefined ? current.baseUrl : undefined);

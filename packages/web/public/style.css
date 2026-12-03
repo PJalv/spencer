@@ -3531,6 +3531,15 @@ details[open] > summary > .icon:last-child,
   color: var(--bad);
   font-size: 14px;
 }
+.model-discovery {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-3);
+}
+p.model-error.model-discovery {
+  margin-top: 0;
+  font-size: 13px;
+}
 .model-card {
   padding: 16px 0 20px;
   border-top: 1px solid var(--line);
@@ -3648,6 +3657,7 @@ details[open] > summary > .icon:last-child,
 .model-row {
   display: flex;
   flex-wrap: wrap;
+  align-items: flex-start;
   gap: 12px;
 }
 .model-pick-label {
@@ -3983,3 +3993,83 @@ details[open] > summary > .icon:last-child,
 .context-reset-banner p { margin: 0.25rem 0 0; }
 .context-reset-banner button + button { margin-left: 0.5rem; }
 .context-reset-divider { justify-content: center; text-align: center; }
+
+/* Searchable model combobox for the custom OpenAI-compatible provider (in flow, so it works on a phone) */
+.combo {
+  display: grid;
+  gap: 6px;
+}
+.combo-field {
+  display: flex;
+  gap: 6px;
+  align-items: stretch;
+}
+.combo-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.combo-toggle {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  min-height: 40px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--well);
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.combo-toggle svg {
+  transform: rotate(90deg);
+}
+.combo-toggle.is-open svg {
+  transform: rotate(-90deg);
+}
+.combo-toggle:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.combo-list {
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  max-height: 15rem;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--well);
+}
+.combo-option {
+  display: grid;
+  gap: 1px;
+  padding: 9px 10px;
+  min-height: 40px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.combo-option:hover,
+.combo-option.is-active {
+  background: var(--bubble);
+}
+.combo-option[aria-selected="true"] {
+  font-weight: 600;
+}
+.combo-option-id {
+  font: 12.5px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace;
+  word-break: break-word;
+}
+.combo-option-name {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.combo-empty,
+.combo-hint {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+.combo-empty {
+  color: var(--bad);
+}

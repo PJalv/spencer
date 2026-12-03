@@ -30,10 +30,9 @@ export function modelPickerProviders(m) {
     provider.id === "github-copilot"
       ? !!m.copilot?.connected
       : provider.custom
-        ? !!provider.customSetup?.ready && (
-            provider.customSetup.authMode === "keyless" ||
-            (provider.customSetup.authMode === "credentialed" && (!!provider.hasSavedKey || !!provider.hasEnvKey))
-          )
+        // The daemon's ready flag already accounts for keyless, a saved key, a named environment variable and a
+        // same-endpoint literal key in config.json; recomputing that here would hide a working endpoint.
+        ? !!provider.customSetup?.ready
         : !!provider.hasEnvKey || !!provider.hasSavedKey,
   );
 }

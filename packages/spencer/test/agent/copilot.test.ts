@@ -286,7 +286,11 @@ test("ModelManager: switching models honors a saved keyless custom endpoint over
     const setup = keyless.providers?.find((provider) => provider.id === "openai-compatible")?.customSetup;
     assert.equal(setup?.authMode, "keyless");
     assert.equal(setup?.apiKeyEnv, undefined);
-    assert.deepEqual(getConfig().model, active, "saving Auth setup does not rewrite the active model");
+    assert.deepEqual(
+      getConfig().model,
+      { provider: "openai-compatible", baseUrl: endpoint, modelId: "existing-model" },
+      "an explicit keyless save keeps the selected model but drops the association that would contradict it",
+    );
 
     const switched = await mm.setModel("openai-compatible", "next-model", { baseUrl: endpoint });
     assert.equal(switched.modelId, "next-model");

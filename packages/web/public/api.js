@@ -153,6 +153,7 @@ export const api = {
   copilotLogin: () => request("POST", "/api/auth/github-copilot/login"),
   copilotCancel: () => request("POST", "/api/auth/github-copilot/cancel"),
   copilotRefresh: () => request("POST", "/api/auth/github-copilot/refresh"),
+  refreshCustomModels: () => request("POST", "/api/model/custom/refresh"),
   copilotLogout: () => request("POST", "/api/auth/github-copilot/logout"),
   copilotCli: (login) => request("POST", "/api/auth/github-copilot/cli", { login }),
 };

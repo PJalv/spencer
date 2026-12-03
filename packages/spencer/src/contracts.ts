@@ -576,6 +576,8 @@ export interface AgentService {
   cancelCopilotLogin?(): ModelStatus;
   /** Re-fetch the signed-in GitHub Copilot account's live model list. */
   refreshCopilotModels?(): Promise<ModelStatus>;
+  /** Ask the configured OpenAI-compatible endpoint for its model list (`GET <baseUrl>/models`; `openai-compatible` only). */
+  refreshCustomModels?(): Promise<ModelStatus>;
   copilotLogout?(): Promise<ModelStatus>;
   /** Reuse the GitHub Copilot CLI's saved sign-in for this login. */
   useCopilotCliLogin?(login: string): Promise<ModelStatus>;
@@ -653,7 +655,14 @@ export interface ModelProviderOption {
   hasSavedKey?: boolean;
   custom?: boolean;
   customSetup?: CustomProviderSetup;
+  /** `openai-compatible` only: bumped whenever its endpoint setup or credential changes, so the UI can spot an answer
+   *  that belongs to a setup it has already left (never a secret). */
+  setupRevision?: number;
   models: { id: string; name: string; reasoning?: boolean }[];
+  /** `openai-compatible` only: epoch ms of the endpoint's last successful `GET /models` list. */
+  modelsRefreshedAt?: number;
+  /** `openai-compatible` only: why the last model-list request failed (never contains a secret). */
+  modelsError?: string;
 }
 
 export interface ModelStatus {

@@ -39,7 +39,30 @@ type MockCustomSetup = { baseUrl: string; apiKeyEnv?: string; authMode: "keyless
 const PORT = Number(process.argv[2] ?? process.env.PORT ?? 7421);
 
 // Model page. MOCK_MODEL=none starts signed out with no model (the first-run state).
-let mockCustomSetup: MockCustomSetup | undefined;
+//
+// A synthetic OpenAI-compatible endpoint is configured by default, as if the owner had saved a keyless setup, so the
+// Model page can show its model list without any manual setup. Nothing is invented beyond that stored setup: the
+// provider still has no models until the page asks it. MOCK_CUSTOM_NONE=1 starts with nothing remembered (the
+// Auth-first flow).
+const MOCK_CUSTOM_ENDPOINT = process.env.MOCK_CUSTOM_ENDPOINT ?? "http://localhost:11434/v1";
+let mockCustomSetup: MockCustomSetup | undefined = process.env.MOCK_CUSTOM_NONE === "1"
+  ? undefined
+  : { baseUrl: MOCK_CUSTOM_ENDPOINT, authMode: "keyless", ready: true };
+/**
+ * What the mock OpenAI-compatible endpoint advertises (the Model page's "Refresh models").
+ * MOCK_CUSTOM_MODELS=empty advertises nothing; MOCK_CUSTOM_MODELS=error answers HTTP 404 (no model list).
+ */
+const MOCK_CUSTOM_MODE = process.env.MOCK_CUSTOM_MODELS ?? "list";
+const MOCK_CUSTOM_MODELS = [
+  { id: "llama3.1:latest", name: "llama3.1:latest" },
+  { id: "qwen3-coder:30b", name: "qwen3-coder:30b" },
+  { id: "mistral-small:3.1", name: "mistral-small:3.1" },
+];
+let mockCustomModels: { id: string; name: string }[] = [];
+/** Bumped whenever the fake endpoint setup or its credential changes, like the daemon's setupRevision. */
+let mockCustomSetupRevision = 0;
+let mockCustomModelsRefreshedAt: number | undefined;
+let mockCustomModelsError: string | undefined;
 const COPILOT_MODELS = [
   { id: "claude-sonnet-5.5", name: "Claude Sonnet 5.5" },
   { id: "claude-opus-5.5", name: "Claude Opus 5.5" },
@@ -80,9 +103,33 @@ const MOCK_PROVIDERS = () => [
     hasSavedKey: mockSavedKeys.has("google"),
     models: [{ id: "gemini-2.5-pro", name: "Gemini 2.5 Pro", reasoning: true }],
   },
-  { id: "openai-compatible", name: "OpenAI-compatible (Ollama / vLLM / local)", custom: true, hasSavedKey: mockSavedKeys.has("openai-compatible"), ...(mockCustomSetup ? { customSetup: { ...mockCustomSetup, ready: mockCustomSetup.ready && (mockCustomSetup.authMode === "keyless" || mockSavedKeys.has("openai-compatible")) } } : {}), models: [] },
+  {
+    id: "openai-compatible",
+    name: "OpenAI-compatible (Ollama / vLLM / local)",
+    custom: true,
+    hasSavedKey: mockSavedKeys.has("openai-compatible"),
+    // Readiness follows the same credential the daemon's status uses: keyless, a saved key, or a set variable.
+    ...(mockCustomSetup
+      ? {
+          customSetup: {
+            ...mockCustomSetup,
+            ready:
+              mockCustomSetup.ready &&
+              (mockCustomSetup.authMode === "keyless" ||
+                mockSavedKeys.has("openai-compatible") ||
+                (!!mockCustomSetup.apiKeyEnv && !!process.env[mockCustomSetup.apiKeyEnv])),
+          },
+        }
+      : {}),
+    setupRevision: mockCustomSetupRevision,
+    models: mockCustomModels,
+    ...(mockCustomModelsRefreshedAt ? { modelsRefreshedAt: mockCustomModelsRefreshedAt } : {}),
+    ...(mockCustomModelsError ? { modelsError: mockCustomModelsError } : {}),
+  },
 ];
 const mockSavedKeys = new Set<string>();
+/** Bumped whenever a saved key is added, replaced or removed, so the mock notices a replacement at the same URL. */
+let mockSavedKeyGeneration = 0;
 const model: ModelStatus =
   process.env.MOCK_MODEL === "none"
     ? {
@@ -1180,6 +1227,25 @@ async function api(req: IncomingMessage, url: URL): Promise<unknown> {
     emit({ type: "model", model });
     return model;
   }
+  if (a === "model" && b === "custom" && c === "refresh" && method === "POST") {
+    // Synthetic stand-in for GET <baseUrl>/models: no network, no credentials.
+    const askedFor = `${mockCustomSetup?.baseUrl ?? ""}|${mockCustomSetup?.authMode ?? ""}|${mockCustomSetup?.apiKeyEnv ?? ""}|${mockSavedKeys.has("openai-compatible")}|${mockCustomSetupRevision}`;
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const stillCurrent = askedFor === `${mockCustomSetup?.baseUrl ?? ""}|${mockCustomSetup?.authMode ?? ""}|${mockCustomSetup?.apiKeyEnv ?? ""}|${mockSavedKeys.has("openai-compatible")}|${mockCustomSetupRevision}`;
+    if (!stillCurrent) return model;
+    if (MOCK_CUSTOM_MODE === "error") {
+      mockCustomModels = [];
+      mockCustomModelsRefreshedAt = undefined;
+      mockCustomModelsError = "localhost:11434 does not list its models (HTTP 404); type the model ID instead";
+    } else {
+      mockCustomModels = MOCK_CUSTOM_MODE === "empty" ? [] : MOCK_CUSTOM_MODELS.map((m) => ({ ...m }));
+      mockCustomModelsRefreshedAt = Date.now();
+      mockCustomModelsError = undefined;
+    }
+    syncMockProviders();
+    emit({ type: "model", model });
+    return model;
+  }
   if (a === "model" && b === "auth" && method === "PUT") {
     const body = await readJson(req);
     const allowed = new Set(["provider", "apiKey", "clearApiKey", "apiKeyEnv", "clearApiKeyEnv", "baseUrl"]);
@@ -1188,16 +1254,40 @@ async function api(req: IncomingMessage, url: URL): Promise<unknown> {
     const provider = MOCK_PROVIDERS().find((item) => item.id === providerId);
     if (!provider) throw new HttpError(400, "unknown provider");
     if (providerId === "github-copilot") throw new HttpError(409, "Use the GitHub Copilot sign-in controls.");
-    if (body.clearApiKey) mockSavedKeys.delete(providerId);
-    else if (typeof body.apiKey === "string" && body.apiKey.trim()) mockSavedKeys.add(providerId);
+    const identity = () => `${mockCustomSetup?.baseUrl ?? ""}|${mockCustomSetup?.authMode ?? ""}|${mockCustomSetup?.apiKeyEnv ?? ""}|${mockSavedKeys.has("openai-compatible")}|${mockSavedKeyGeneration}`;
+    const setupBefore = identity();
+    if (body.clearApiKey) {
+      if (mockSavedKeys.delete(providerId)) mockSavedKeyGeneration += 1;
+    } else if (typeof body.apiKey === "string" && body.apiKey.trim()) {
+      mockSavedKeys.add(providerId);
+      mockSavedKeyGeneration += 1;
+    }
     if (providerId === "openai-compatible") {
       const baseUrl = typeof body.baseUrl === "string" ? body.baseUrl.trim() : mockCustomSetup?.baseUrl ?? "";
       let safe = false;
       try { const url = new URL(baseUrl); safe = (url.protocol === "http:" || url.protocol === "https:") && !url.username && !url.password && !baseUrl.includes("?") && !baseUrl.includes("#"); } catch {}
       if (!safe) throw new HttpError(400, "custom endpoint must be a rememberable HTTP(S) URL");
       const apiKeyEnv = body.clearApiKeyEnv === true ? undefined : typeof body.apiKeyEnv === "string" ? body.apiKeyEnv.trim() : mockCustomSetup?.apiKeyEnv;
-      const keyless = body.clearApiKeyEnv === true && !mockSavedKeys.has(providerId) && !apiKeyEnv;
-      mockCustomSetup = { baseUrl, ...(apiKeyEnv ? { apiKeyEnv } : {}), authMode: mockSavedKeys.has(providerId) || apiKeyEnv ? "credentialed" : keyless ? "keyless" : "unavailable", ready: mockSavedKeys.has(providerId) || keyless };
+      const keepKeyless = body.clearApiKeyEnv !== true && mockCustomSetup?.baseUrl === baseUrl && mockCustomSetup.authMode === "keyless" && !mockSavedKeys.has(providerId) && !apiKeyEnv;
+      const keyless = (body.clearApiKeyEnv === true && !mockSavedKeys.has(providerId) && !apiKeyEnv) || keepKeyless;
+      if (mockCustomSetup?.baseUrl !== baseUrl) {
+        mockCustomModels = [];
+        mockCustomModelsRefreshedAt = undefined;
+        mockCustomModelsError = undefined;
+      }
+      const envAvailable = !!apiKeyEnv && !!process.env[apiKeyEnv];
+      mockCustomSetup = {
+        baseUrl,
+        ...(apiKeyEnv ? { apiKeyEnv } : {}),
+        authMode: mockSavedKeys.has(providerId) || apiKeyEnv ? "credentialed" : keyless ? "keyless" : "unavailable",
+        ready: mockSavedKeys.has(providerId) || keyless || envAvailable,
+      };
+      if (setupBefore !== identity()) {
+        mockCustomModels = [];
+        mockCustomModelsRefreshedAt = undefined;
+        mockCustomModelsError = undefined;
+        mockCustomSetupRevision += 1;
+      }
     }
     syncMockProviders();
     emit({ type: "model", model });
@@ -1219,8 +1309,35 @@ async function api(req: IncomingMessage, url: URL): Promise<unknown> {
       } else if (!prov.models.some((m) => m.id === modelId)) {
         throw new HttpError(400, "unknown model");
       }
-      if (body.clearApiKey) mockSavedKeys.delete(provId);
-      else if (typeof body.apiKey === "string" && body.apiKey.trim()) mockSavedKeys.add(provId);
+      const switchIdentity = () => `${mockCustomSetup?.baseUrl ?? ""}|${mockCustomSetup?.authMode ?? ""}|${mockCustomSetup?.apiKeyEnv ?? ""}|${mockSavedKeys.has("openai-compatible")}|${mockSavedKeyGeneration}`;
+      const switchBefore = switchIdentity();
+      if (body.clearApiKey) {
+        if (mockSavedKeys.delete(provId)) mockSavedKeyGeneration += 1;
+      } else if (typeof body.apiKey === "string" && body.apiKey.trim()) {
+        mockSavedKeys.add(provId);
+        mockSavedKeyGeneration += 1;
+      }
+      if (provId === "openai-compatible") {
+        const nextUrl = String(body.baseUrl ?? model.baseUrl ?? "");
+        const envNamed = typeof body.apiKeyEnv === "string" && body.apiKeyEnv.trim() ? body.apiKeyEnv.trim() : undefined;
+        if (nextUrl && nextUrl !== mockCustomSetup?.baseUrl) {
+          mockCustomSetup = {
+            baseUrl: nextUrl,
+            ...(envNamed ? { apiKeyEnv: envNamed } : {}),
+            authMode: mockSavedKeys.has(provId) || envNamed ? "credentialed" : "keyless",
+            ready: true,
+          };
+        } else if (mockCustomSetup && (envNamed ?? mockCustomSetup.apiKeyEnv) !== mockCustomSetup.apiKeyEnv) {
+          mockCustomSetup = { ...mockCustomSetup, ...(envNamed ? { apiKeyEnv: envNamed } : { apiKeyEnv: undefined }) };
+        }
+        const switchAfter = switchIdentity();
+        if (switchBefore !== switchAfter) {
+          mockCustomModels = [];
+          mockCustomModelsRefreshedAt = undefined;
+          mockCustomModelsError = undefined;
+          mockCustomSetupRevision += 1;
+        }
+      }
       syncMockProviders();
       const updatedProv = model.providers?.find((p) => p.id === provId);
       const ready = provId === "github-copilot" ? model.copilot.connected : provId === "openai-compatible" ? true : Boolean(updatedProv?.hasEnvKey || updatedProv?.hasSavedKey);

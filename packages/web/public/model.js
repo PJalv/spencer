@@ -112,8 +112,9 @@ export function modelView(main) {
   );
 
   let busy = false;
+  let discovering = false;
   let tick = null;
-  const selection = { provider: "", modelId: "", filter: "", thinking: "off", baseUrl: "", baseUrlDirty: false, setupBaseUrl: undefined };
+  const selection = { provider: "", modelId: "", filter: "", thinking: "off", baseUrl: "", baseUrlDirty: false, setupBaseUrl: undefined, setupRevision: 0, picked: false };
   const authDraft = { provider: "", apiKey: "", baseUrl: "", apiKeyEnv: "", keyless: false, touched: false };
   const authProviderDrafts = new Map();
   let wasCopilotConnected = false;
@@ -132,17 +133,27 @@ export function modelView(main) {
     const nextSetupUrl = typeof provider.customSetup?.baseUrl === "string"
       ? provider.customSetup.baseUrl
       : m.provider === provider.id && typeof m.baseUrl === "string" ? m.baseUrl : undefined;
-    if (nextSetupUrl === selection.setupBaseUrl) return;
+    const nextRevision = provider.setupRevision ?? 0;
+    // A credential replaced at the same URL clears the endpoint's catalog on the server and moves its revision: the
+    // draft picked from the old catalog is stale even though the URL is unchanged.
+    if (nextSetupUrl === selection.setupBaseUrl && nextRevision === selection.setupRevision) return;
 
     const stillBoundToSetup = !selection.baseUrlDirty || selection.baseUrl === selection.setupBaseUrl;
     if (stillBoundToSetup) {
       selection.baseUrl = nextSetupUrl ?? "";
       selection.baseUrlDirty = false;
     }
-    selection.modelId = "";
+    // A model chosen from the old endpoint's advertised list no longer describes anything there; a hand-typed ID is the
+    // owner's own text and survives, so changing the endpoint never throws away what they typed.
+    const keepTypedDraft = !selection.picked && !!selection.modelId.trim();
+    if (!keepTypedDraft) {
+      selection.modelId = "";
+      selection.thinking = "off";
+      selection.picked = false;
+    }
     selection.filter = "";
-    selection.thinking = "off";
     selection.setupBaseUrl = nextSetupUrl;
+    selection.setupRevision = nextRevision;
   };
 
   const act = async (fn, successMsg, { preserveDrafts = false, clearAuthDraft = false } = {}) => {
@@ -173,6 +184,51 @@ export function modelView(main) {
       (r) => `Refreshed ${r.copilot?.models?.length ?? 0} GitHub Copilot models`,
     );
 
+  // The custom endpoint's advertised models. Asked only when the owner picks that provider or presses Refresh:
+  // typing a base URL never fetches anything. Loading does not block the rest of the form, so a model ID can still
+  // be typed and switched to while the endpoint answers.
+  // The discovery answer carries only the custom provider's list. Merge it into the status the page has *now*, and only
+  // when both still describe the setup the request was made for: an answer that arrives after an Auth Save, a key
+  // replacement, a Switch, or an endpoint detour must not rewind the page or offer another account's models.
+  const setupRevision = (provider) => provider?.setupRevision ?? 0;
+  const applyCustomModels = (r, asked) => {
+    const current = S.model;
+    const answered = r?.providers?.find((item) => item.id === "openai-compatible");
+    const mine = current?.providers?.find((item) => item.id === "openai-compatible");
+    if (
+      !current || !answered ||
+      (answered.customSetup?.baseUrl ?? null) !== (mine?.customSetup?.baseUrl ?? null) ||
+      setupRevision(answered) !== setupRevision(mine) ||
+      setupRevision(answered) !== setupRevision(asked)
+    ) {
+      renderPicker(S.model);
+      return;
+    }
+    const merged = { ...mine, models: answered.models ?? [] };
+    if (answered.modelsError !== undefined) merged.modelsError = answered.modelsError;
+    else delete merged.modelsError;
+    if (answered.modelsRefreshedAt !== undefined) merged.modelsRefreshedAt = answered.modelsRefreshedAt;
+    else delete merged.modelsRefreshedAt;
+    setModel({ ...current, providers: current.providers.map((item) => (item.id === "openai-compatible" ? merged : item)) });
+  };
+  const discoverCustom = async () => {
+    if (discovering) return;
+    discovering = true;
+    const asked = S.model?.providers?.find((item) => item.id === "openai-compatible");
+    renderPicker(S.model);
+    const r = await attempt(() => api.refreshCustomModels());
+    discovering = false;
+    if (r && typeof r === "object" && "providers" in r) applyCustomModels(r, asked);
+    else renderPicker(S.model);
+  };
+  const maybeDiscoverCustom = (providerId) => {
+    const provider = S.model?.providers?.find((item) => item.id === providerId && item.custom);
+    if (!provider?.customSetup?.ready) return;
+    // Already answered for this endpoint (a list, an empty list, or an error): Refresh asks again.
+    if (provider.models?.length || provider.modelsError || provider.modelsRefreshedAt) return;
+    void discoverCustom();
+  };
+
   const renderNow = (m) => {
     if (!m) return now.replaceChildren(h("p.muted", null, "Loading…"));
     const name = modelName(m);
@@ -197,7 +253,10 @@ export function modelView(main) {
 
   const renderPicker = (m) => renderModelSelection(picker, m, selection, {
     busy,
+    discovering,
     rerender: () => renderPicker(S.model),
+    onProviderChange: maybeDiscoverCustom,
+    onRefreshModels: () => void discoverCustom(),
     onSwitch: (provider, modelId, options) => void act(() => api.setModel(provider, modelId, options), `Switched model to ${modelId}`),
   });
 
