@@ -78,7 +78,7 @@ test("legacy active custom endpoint remains selectable after switching away", as
   }
 });
 
-test("unrememberable active custom URL stays intact and is not inferred keyless", async () => {
+test("unrememberable active custom URL stays intact in config, is not shown, and is not inferred keyless", async () => {
   const dir = mkdtempSync(join(tmpdir(), "spencer-model-picker-unrememberable-"));
   const baseUrl = "http://localhost:11434/v1?api-version=2025-01-01";
   const model = { provider: "openai-compatible", modelId: "legacy-model", baseUrl };
@@ -95,7 +95,9 @@ test("unrememberable active custom URL stays intact and is not inferred keyless"
     await manager.init();
     const status = manager.status();
     const custom = status.providers.find((provider) => provider.id === "openai-compatible");
-    assert.equal(status.baseUrl, baseUrl, "active URL query is not silently stripped");
+    // A query string can carry a credential, so the status never echoes this URL; the config keeps it untouched.
+    assert.equal(status.baseUrl, undefined, "an unsafe active URL is not shown to the browser");
+    assert.equal(JSON.stringify(status).includes("api-version"), false);
     assert.equal(config.model.baseUrl, baseUrl);
     assert.equal(custom.customSetup, undefined);
     assert.deepEqual(modelPickerProviders(status).map((provider) => provider.id), []);
@@ -107,4 +109,36 @@ test("unrememberable active custom URL stays intact and is not inferred keyless"
     manager.stop();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("a credentialed custom provider with only a same-endpoint literal key is offered in the picker", () => {
+  // The daemon marks a same-endpoint literal key ready; the picker must not re-derive readiness from hasSavedKey/hasEnvKey
+  // and hide an endpoint that already works for inference.
+  const literalReady = {
+    provider: "anthropic",
+    modelId: "claude-sonnet-5-5",
+    ready: true,
+    copilot: { connected: false },
+    providers: [{
+      id: "openai-compatible",
+      name: "OpenAI-compatible server",
+      custom: true,
+      hasSavedKey: false,
+      hasEnvKey: false,
+      customSetup: { baseUrl: "http://localhost:11434/v1", authMode: "credentialed", ready: true },
+      setupRevision: 1,
+      models: [],
+    }],
+  };
+  assert.deepEqual(modelPickerProviders(literalReady).map((provider) => provider.id), ["openai-compatible"]);
+  const unavailable = {
+    ...literalReady,
+    providers: [{ ...literalReady.providers[0], customSetup: { baseUrl: "http://localhost:11434/v1", authMode: "credentialed", ready: false } }],
+  };
+  assert.deepEqual(modelPickerProviders(unavailable), [], "a setup the daemon calls not ready stays hidden");
+  const keyless = {
+    ...literalReady,
+    providers: [{ ...literalReady.providers[0], customSetup: { baseUrl: "http://localhost:11434/v1", authMode: "keyless", ready: true } }],
+  };
+  assert.deepEqual(modelPickerProviders(keyless).map((provider) => provider.id), ["openai-compatible"]);
 });

@@ -2248,6 +2248,9 @@ export class SpencerAgent implements AgentService {
   refreshCopilotModels(): Promise<ModelStatus> {
     return this.mm().refreshCopilotModels();
   }
+  refreshCustomModels(): Promise<ModelStatus> {
+    return this.mm().refreshCustomModels();
+  }
   copilotLogout(): Promise<ModelStatus> {
     return this.mm().copilotLogout();
   }

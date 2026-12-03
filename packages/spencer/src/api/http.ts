@@ -869,6 +869,12 @@ export class ApiServer {
       if (typeof body.provider !== "string") throw new HttpError(400, "provider is required");
       return await agent.setProviderAuth(body.provider, providerAuthOptions(body));
     }
+    if (p === "/api/model/custom/refresh" && method === "POST") {
+      // Only the endpoint already configured above is asked: no URL from the request body is ever fetched.
+      const agent = b.agent();
+      if (!agent.refreshCustomModels) throw new HttpError(404, "model discovery is not supported");
+      return await agent.refreshCustomModels();
+    }
     if (p === "/api/model/conversation" && method === "PUT") {
       experimental();
       const agent = b.agent();

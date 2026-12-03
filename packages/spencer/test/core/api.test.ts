@@ -108,6 +108,18 @@ test("http api: guards, state, owner + channel messages, invites, events ws", as
     assert.equal((await http(port, "PUT", "/api/model/auth", { headers: H, body: { provider: "openai", thinking: "high" } })).status, 400);
     assert.equal(authCalls.length, 1, "rejected model-choice fields never reach provider auth");
 
+    // --- the custom endpoint's model list has its own deliberate route (POST only, no URL from the request)
+    let customRefreshes = 0;
+    apiAgent.refreshCustomModels = async () => {
+      customRefreshes++;
+      return { ...activeModel, ready: true, providers: [], copilot: { connected: false, models: [], deviceLogin: false, cliAccounts: [] } };
+    };
+    assert.equal((await http(port, "GET", "/api/model/custom/refresh", { headers: H })).status, 404);
+    const listed = await http(port, "POST", "/api/model/custom/refresh", { headers: H });
+    assert.equal(listed.status, 200, listed.text);
+    assert.equal(customRefreshes, 1);
+    assert.deepEqual({ provider: listed.json().provider, modelId: listed.json().modelId }, activeModel, "listing models never switches the active model");
+
     // --- events ws: origin / token / host checks
     const base = `ws://127.0.0.1:${port}/api/events`;
     assert.equal((await wsOpen(`${base}?token=bad`)).status, 401);

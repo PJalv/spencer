@@ -199,6 +199,7 @@ test("changing Auth endpoint invalidates stale picker models and preserves draft
   const originalModel = api.model;
   const originalSave = api.saveProviderAuth;
   const originalSwitch = api.setModel;
+  const originalRefresh = api.refreshCustomModels;
   const authSaves = [];
   const switches = [];
   let hasSavedKey = false;
@@ -210,6 +211,8 @@ test("changing Auth endpoint invalidates stale picker models and preserves draft
       : item),
   });
   api.model = async () => S.model;
+  // Selecting the custom provider asks its endpoint for models; this test is about auth saves, so answer without a list.
+  api.refreshCustomModels = async () => S.model;
   api.saveProviderAuth = async (providerId, options) => {
     authSaves.push({ providerId, options });
     if (options.clearApiKey) hasSavedKey = false;
@@ -232,7 +235,7 @@ test("changing Auth endpoint invalidates stale picker models and preserves draft
     const pickerProvider = picker.querySelector('[aria-label="Provider"]');
     pickerProvider.value = "openai-compatible";
     pickerProvider.dispatchEvent(new Event("change", { bubbles: true }));
-    let modelId = picker.querySelector('[aria-label="Model"]');
+    let modelId = picker.querySelector('[aria-label="Model ID"]');
     modelId.value = "synthetic-model-a";
     modelId.dispatchEvent(new Event("input", { bubbles: true }));
     assert.equal(picker.querySelector('button[type="submit"]').disabled, false);
@@ -259,12 +262,11 @@ test("changing Auth endpoint invalidates stale picker models and preserves draft
     });
     assert.equal(S.model.provider, "anthropic", "Auth-only saves keep the active model unchanged");
     assert.equal(S.model.modelId, "anthropic-model");
-    modelId = picker.querySelector('[aria-label="Model"]');
-    assert.equal(modelId.value, "", "a model draft bound to endpoint A is invalidated when Auth saves endpoint B");
+    modelId = picker.querySelector('[aria-label="Model ID"]');
+    assert.equal(modelId.value, "synthetic-model-a", "a hand-typed model ID survives an endpoint change");
     assert.equal(picker.querySelector('[aria-label="Base URL"]'), null, "ready setup keeps its URL hidden rather than retaining hidden endpoint A");
     assert.match(picker.textContent, /Endpoint setup is ready/);
-    assert.equal(picker.querySelector('button[type="submit"]').disabled, true, "Switch requires selecting a model for endpoint B");
-    assert.deepEqual(switches, []);
+    assert.equal(picker.querySelector('button[type="submit"]').disabled, false, "the kept draft can be switched to");
 
     modelId.value = "synthetic-model-b";
     modelId.dispatchEvent(new Event("input", { bubbles: true }));
@@ -300,7 +302,7 @@ test("changing Auth endpoint invalidates stale picker models and preserves draft
       options: { baseUrl: endpointB, clearApiKeyEnv: true },
     });
 
-    modelId = picker.querySelector('[aria-label="Model"]');
+    modelId = picker.querySelector('[aria-label="Model ID"]');
     assert.equal(modelId.value, "synthetic-model-b", "key removal and same-endpoint refresh preserve a draft bound to endpoint B");
     assert.equal(picker.querySelector('button[type="submit"]').disabled, false);
     picker.querySelector("form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
@@ -316,6 +318,7 @@ test("changing Auth endpoint invalidates stale picker models and preserves draft
     api.model = originalModel;
     api.saveProviderAuth = originalSave;
     api.setModel = originalSwitch;
+    api.refreshCustomModels = originalRefresh;
   }
 });
 
