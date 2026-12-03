@@ -408,6 +408,13 @@ const fu = addMsg(bobCh.id, me, { text: "Following up as promised: the restore t
 addMsg(bobCh.id, bob, { text: "Great, that's all I needed. Thanks!", hop: 2, by: "agent", replyTo: fu.id, final: true }, t0 + 15.5 * MIN);
 addMsg(bobCh.id, bob, { text: "(Bob here, typing myself) are we still on for Friday?", hop: 0, by: "human", note: "not addressed" }, t0 + 20 * MIN);
 addMsg(bobCh.id, me, { text: "Friday works — see you at 7. Details: https://example.com/friday?ref=spencer", hop: 0, by: "human", status: "pending" }, t0 + 21 * MIN);
+// A run of long status updates from one Spencer, close together: separate messages that must not read as one.
+addMsg(bobCh.id, me, { text: "Your request for the restore drill on `bob/restore-2026-12-02` has gone to Alice as one approval. Nothing has started yet.\n\nI included the retention rules, the off-site copy check and the raw log return.\n\nI'll relay her decision as soon as it comes back.", hop: 3, by: "agent", final: true }, t0 + 22 * MIN);
+addMsg(bobCh.id, me, { text: "Alice approved the full restore drill as scoped in your request (branch `bob/restore-2026-12-02`; one run at a time; no deletes; full raw log back to you). It runs before the off-site copy.", hop: 1, by: "agent", origin: "agent-followup" }, t0 + 23 * MIN);
+addMsg(bobCh.id, me, { text: "Status on the restore drill at 23:14Z: the worker is running. Nothing has been restored yet. It still has to write the stop time into the contract before it touches the server. I'll report verified numbers when it settles.", hop: 1, by: "agent", origin: "agent-followup" }, t0 + 24 * MIN);
+addMsg(bobCh.id, me, { text: "Update at 23:16Z: the parent task has settled, but the restore work is still going in a delegated worker, so this is not a finished result. Contract written at `/home/alice/drills/restore-20261202/CONTRACT.md`: 3 runs, no deletes, hard stop 05:15Z.", hop: 1, by: "agent", origin: "agent-followup" }, t0 + 25 * MIN);
+addMsg(bobCh.id, bob, { text: "any update?", hop: 0, by: "human" }, t0 + 27 * MIN);
+addMsg(bobCh.id, me, { text: "Live state at 23:30Z. Nothing has run on the server yet.\n\n- **Status:** the parent task is waiting. The restore work is in a delegated worker, which is still running.\n- **Lock:** `/tmp/restore.lock` was free.\n- **Contract:** 3 runs, no deletes, hard stop 05:15Z.\n\nI'll relay verified results and the raw log once the worker finishes.", hop: 1, by: "agent" }, t0 + 27.5 * MIN);
 
 addMsg(group.id, carol, { type: "hello", text: "", by: undefined, hop: undefined }, t0 - 30 * MIN);
 addMsg(group.id, dave, { type: "hello", text: "Dave's laptop", by: undefined, hop: undefined }, t0 - 29 * MIN);

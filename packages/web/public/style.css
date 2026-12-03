@@ -968,8 +968,17 @@ textarea.input {
   padding: 3px 20px;
   border-radius: 0;
 }
+/* A continuation (same speaker, quick burst, no header) still reads as its own message: a hairline above its
+   body, a little air, and its time always shown in the gutter. */
 .msg.cont {
-  margin-top: 0;
+  margin-top: 2px;
+}
+.msg.cont .msg-body {
+  padding-top: 7px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+}
+.msg.cont .msg-gutter {
+  padding-top: 7px;
 }
 .msg:hover {
   background: color-mix(in srgb, var(--ink) 4%, transparent);
@@ -990,6 +999,7 @@ textarea.input {
 .msg.cont .msg-gutter .status {
   display: none;
 }
+.msg.cont .gutter-time,
 .msg:hover .gutter-time,
 .msg:focus-within .gutter-time {
   visibility: visible;

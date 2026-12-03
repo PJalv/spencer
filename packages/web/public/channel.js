@@ -7,7 +7,7 @@ import { api, attempt, toast } from "./api.js";
 import { S, on, isConversation, setConversation, setMessages, upsertTransfer, upsertChannel, removeChannel, markRead, peers, channelTitle, allMcpTools, workingIn, workingOf, typingIn, presenceOf, memberName, pendingContextReset, upsertContextReset } from "./state.js";
 import { markdown } from "./md.js";
 import { joinModal } from "./invites.js";
-import { inviteLinks, suppressQuietNotice } from "./chat-polish.js";
+import { inviteLinks, suppressQuietNotice, continuesTurn } from "./chat-polish.js";
 import { viewHeader, composer, SEND_HINT, stage, skeleton, emptyState, trace, mark, presenceInfo, activityLine, followupList } from "./common.js";
 import { transferCard } from "./transfers.js";
 import { openModal, field } from "./modal.js";
@@ -30,8 +30,6 @@ const NOTE_LABEL = {
   "out of messages": "Your Spencer stayed quiet: it used all its messages in this conversation.",
   "not in this conversation": "Your Spencer stayed quiet: this conversation is over or it is not part of it.",
 };
-/** Consecutive turns by the same speaker within this window share one header. */
-const GROUP_MS = 5 * 60_000;
 const MAX_DRAFT_FILES = 10;
 const MAX_DRAFT_BYTES = 512 * 1024 * 1024;
 const MAX_FILE_BYTES = 256 * 1024 * 1024;
@@ -1060,9 +1058,8 @@ export function channelView(main, chId) {
       else {
         const m = it.m;
         const pm = prev?.m?.type === "chat" ? prev.m : null;
-        const sameSpeaker = pm && pm.from === m.from && (pm.by ?? "") === (m.by ?? "") && m.ts - pm.ts < GROUP_MS;
         const repliesToPrev = pm && m.replyTo === pm.id;
-        nodes.push(messageRow(c, m, byId, names, myNames, !!sameSpeaker && (!m.replyTo || repliesToPrev), !!repliesToPrev, c.kind === "group" && suppressQuietNotice(pm, m)));
+        nodes.push(messageRow(c, m, byId, names, myNames, continuesTurn(pm, m), !!repliesToPrev, c.kind === "group" && suppressQuietNotice(pm, m)));
       }
       prev = it;
     }
