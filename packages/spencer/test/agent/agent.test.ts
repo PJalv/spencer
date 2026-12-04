@@ -158,7 +158,7 @@ test("tool sets: channel conversations get only notify_owner/propose_file_send; 
       await agent.ownerSend("hello");
       await agent.idle();
       const ownerReq = requests.find((r) => r.conversation === "owner")!;
-      for (const t of ["edit_bio", "list_peers", "send_message", "send_file", "list_transfers", "read_channel", "create_invite", "schedule_followup", "read", "write", "edit", "bash"]) {
+      for (const t of ["edit_bio", "list_peers", "send_message", "send_file", "withdraw_request", "list_transfers", "read_channel", "create_invite", "schedule_followup", "read", "write", "edit", "bash"]) {
         assert.ok(ownerReq.tools.includes(t), t);
       }
       assert.ok(!ownerReq.tools.includes("notify_owner") && !ownerReq.tools.includes("propose_file_send"));
@@ -882,6 +882,56 @@ test("owner wake-on-reply: when the channel's budget is used up, it does not fir
     },
     { config: { policy: { maxAgentTurns: 1 } as never } },
   );
+});
+
+test("withdraw_request: the owner, or the channel agent that asked, closes a pending card and nothing runs", async () => {
+  await withAgent(async ({ core, agent }) => {
+    const ch = core.getChannel("chDirect")!;
+    const lastOwnerText = async () => (await agent.ownerTranscript(50)).filter((i) => i.role === "assistant").at(-1)?.text ?? "";
+    const ask = peerChat(ch, "please ask owner: reboot the router and run the ramp");
+    await agent.onPeerChat(ask);
+    await agent.idle();
+    const req = agent.listRequests().find((r) => r.state === "pending")!;
+    const note = (await agent.ownerTranscript(50)).find((i) => i.request === req.id);
+    assert.ok(note, "the request card is in the owner chat");
+
+    // Another channel's agent can't touch it.
+    await assert.rejects(agent.withdrawRequest(req.id, { scopeCh: "chGroup" }), (e: { status?: number }) => e.status === 404);
+
+    // The owner's Spencer withdraws it without an id: it is the only pending one.
+    await agent.ownerSend("/tool withdraw_request {}");
+    await agent.idle();
+    assert.match(await lastOwnerText(), /Withdrew request/);
+    const closed = agent.listRequests().find((r) => r.id === req.id)!;
+    assert.equal(closed.state, "withdrawn");
+    assert.ok(closed.decidedAt);
+    assert.ok(core.emitted.some((e) => e.type === "request" && e.request.id === req.id && e.request.state === "withdrawn"));
+    assert.equal(core.statuses.filter((s) => s.replyTo === ask.id).at(-1)?.activity, "Withdrawn");
+    await assert.rejects(agent.decideRequest(req.id, true), (e: { status?: number }) => e.status === 409);
+    assert.ok(!(await agent.ownerTranscript(50)).some((i) => i.role === "user" && i.text.startsWith("I approve this request")), "nothing ran");
+
+    // Nothing left: the tool says so.
+    await agent.ownerSend("/tool withdraw_request {}");
+    await agent.idle();
+    assert.match(await lastOwnerText(), /no pending requests/);
+
+    // Two pending: without an id it lists them; the channel agent withdraws its own by id and the owner is told.
+    await agent.onPeerChat(peerChat(ch, "please ask owner: first thing"));
+    await agent.idle();
+    await agent.onPeerChat(peerChat(ch, "please ask owner: second thing"));
+    await agent.idle();
+    const [first, second] = agent.listRequests().filter((r) => r.state === "pending").sort((a, b) => a.createdAt - b.createdAt);
+    await agent.ownerSend("/tool withdraw_request {}");
+    await agent.idle();
+    const listing = await lastOwnerText();
+    assert.ok(listing.includes(first!.id) && listing.includes(second!.id), "lists the pending ids");
+    await agent.onPeerChat(peerChat(ch, `please call withdraw_request {"id":"${second!.id}","reason":"peer cancelled"}`));
+    await agent.idle();
+    assert.equal(agent.listRequests().find((r) => r.id === second!.id)!.state, "withdrawn");
+    assert.equal(agent.listRequests().find((r) => r.id === first!.id)!.state, "pending");
+    const told = (await agent.ownerTranscript(50)).some((i) => i.text?.includes(`Withdrew request ${second!.id} (peer cancelled)`));
+    assert.ok(told, "the owner chat says the channel agent withdrew it");
+  });
 });
 
 test("task states: ask_owner shows the peer input_required; approve → working → completed; deny → failed", async () => {
