@@ -5,6 +5,7 @@ import { S, on, setModel, setExperimental } from "./state.js";
 import { viewHeader } from "./common.js";
 import { renderModelSelection } from "./model-selection.js";
 import { navigate } from "./router.js";
+import { updateSummary } from "./update.js";
 import { loadSettings, updateSettings, permissionState, requestDesktopPermission, playChime, sendTestNotification, SETTINGS_KEY } from "./notifications.js";
 
 const PLAN = { individual: "Copilot Pro", individual_pro: "Copilot Pro+", business: "Copilot Business", enterprise: "Copilot Enterprise", free: "Copilot Free" };
@@ -651,6 +652,19 @@ export function modelView(main) {
         ),
       ),
     ];
+    rows.push(
+      h(
+        "div.about-row",
+        null,
+        h("span.about-label", null, "Updates"),
+        h(
+          "div.about-val",
+          null,
+          h("span", null, updateSummary(S.update) ?? "Unknown"),
+          h("button.btn.sm", { type: "button", on: { click: () => navigate({ name: "update" }) } }, icon("spark", 13), "What's new"),
+        ),
+      ),
+    );
     if (S.relay?.url) {
       rows.push(h("div.about-row", null, h("span.about-label", null, "Default hub"), h("div.about-val", null, h("code.mono", null, S.relay.url))));
     }
@@ -684,11 +698,13 @@ export function modelView(main) {
   attempt(() => api.model()).then((r) => r && setModel(r));
   const off = on("model", render);
   const offExp = on("experimental", renderExperimental);
+  const offUpdate = on("update", renderAbout);
   return {
     destroy: () => {
       clearInterval(tick);
       off();
       offExp();
+      offUpdate();
       notifications.destroy();
     },
   };

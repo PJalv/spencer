@@ -15,6 +15,7 @@ import { TransferError } from "../transfers/service.ts";
 import { RelayError } from "../net/relay-client.ts";
 import { type McpServerConfig, validateMcpServer } from "../config.ts";
 import type { McpPreset } from "../bridges/t3.ts";
+import type { UpdateStatus } from "../updater.ts";
 
 /** What the HTTP layer needs from the daemon. */
 export interface ApiBackend {
@@ -35,6 +36,15 @@ export interface ApiBackend {
   acceptInvite(link: string): Promise<Channel>;
   /** Turn experimental features (SOUL.md, Conversations channels) on or off. */
   setExperimental(enabled: boolean): Promise<{ enabled: boolean }>;
+  /** Update checks and one-click self-update (updater.ts). */
+  update?: {
+    status(): UpdateStatus;
+    check(): Promise<UpdateStatus>;
+    apply(): Promise<UpdateStatus>;
+    setAuto(enabled: boolean): UpdateStatus;
+    /** Restart in place, e.g. after `spencer update` replaced the binary. */
+    restart?(): void;
+  };
   /** MCP servers as saved in config.json, and ready-made entries for the MCP servers page. */
   mcpConfig?(): Record<string, McpServerConfig>;
   mcpPresets?(): McpPreset[];
@@ -425,6 +435,24 @@ export class ApiServer {
       if (typeof body.enabled !== "boolean") throw new HttpError(400, "enabled must be a boolean");
       return await b.setExperimental(body.enabled);
     }
+    if (p.startsWith("/api/update") && b.update) {
+      const u = b.update;
+      if (p === "/api/update" && method === "GET") return u.status();
+      if (p === "/api/update/check" && method === "POST") return await u.check();
+      if (p === "/api/update/apply" && method === "POST") return await u.apply();
+      if (p === "/api/update/auto" && method === "PUT") {
+        const body = await readJson(req);
+        if (typeof body.enabled !== "boolean") throw new HttpError(400, "enabled must be a boolean");
+        return u.setAuto(body.enabled);
+      }
+      if (p === "/api/update/restart" && method === "POST") {
+        if (!u.restart) throw new HttpError(409, "this Spencer can't restart itself");
+        const restart = u.restart;
+        setTimeout(restart, 300).unref?.();
+        return { restarting: true };
+      }
+    }
+
     const experimental = () => {
       if (!b.core.config().experimental) throw new HttpError(403, "experimental features are off (Model & settings → Experimental)");
     };

@@ -126,6 +126,8 @@ export interface SpencerConfig {
   conversationModel?: ModelConfig;
   /** Experimental features (SOUL.md and Conversations channels). Off by default. */
   experimental: boolean;
+  /** Install new releases without a click (single-file binary installs only). Off by default. */
+  autoUpdate: boolean;
   /** `throttleUpload`: croc's --throttleUpload for sends (e.g. "500k"), null = unlimited. */
   croc: { path: string; relay: string | null; pass: string | null; allowLocal: boolean; throttleUpload: string | null };
   mcpServers: Record<string, McpServerConfig>;
@@ -173,6 +175,7 @@ export function defaultConfig(): SpencerConfig {
     policy: { ...DEFAULT_POLICY },
     auth: {},
     experimental: false,
+    autoUpdate: false,
   };
 }
 
@@ -196,6 +199,7 @@ export function resolveConfig(raw: Partial<SpencerConfig> & Record<string, unkno
     policy: { ...d.policy, ...(raw.policy ?? {}) },
     auth: {},
     experimental: raw.experimental === true,
+    autoUpdate: raw.autoUpdate === true,
   };
   if (raw.conversationModel && typeof raw.conversationModel === "object") cfg.conversationModel = raw.conversationModel as ModelConfig;
   const auth = raw.auth as Record<string, unknown> | undefined;

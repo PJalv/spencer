@@ -9,6 +9,7 @@ export function parseHash(hash = location.hash) {
   if (["bio", "peers"].includes(parts[0])) return { name: parts[0] };
   if (parts[0] === "soul") return { name: "soul" };
   if (parts[0] === "model") return { name: "model" };
+  if (parts[0] === "update") return { name: "update" };
   return { name: "owner" };
 }
 
@@ -28,6 +29,8 @@ export function hashFor(view) {
       return "#/soul";
     case "model":
       return "#/model";
+    case "update":
+      return "#/update";
     default:
       return "#/";
   }
