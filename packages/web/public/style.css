@@ -392,6 +392,9 @@ time {
 .pdot.bad {
   background: var(--bad);
 }
+.pdot.update {
+  background: var(--accent);
+}
 .pdot.inline {
   position: static;
   flex: none;
@@ -3813,6 +3816,63 @@ p.model-error.model-discovery {
   gap: 8px;
   color: var(--ink);
   word-break: break-all;
+}
+/* What's new: update status, actions and release notes. */
+.update-bar {
+  display: grid;
+  gap: 10px;
+  border-top: 0;
+  padding-top: 4px;
+}
+.update-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 14px;
+}
+.update-status.ok {
+  color: var(--ink-2, var(--ink));
+}
+.update-status.bad {
+  color: var(--bad);
+}
+.update-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.release-notes {
+  display: grid;
+  gap: 12px;
+}
+.release-note {
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  min-width: 0;
+}
+.release-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 12px;
+  margin-bottom: 8px;
+}
+.release-head h3 {
+  margin: 0;
+  font-size: 15px;
+}
+.release-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  font-size: 13px;
+}
+.release-body {
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
 }
 .model-foot {
   margin-top: 8px;

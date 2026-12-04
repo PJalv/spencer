@@ -37,6 +37,7 @@ import {
   relaysDown,
   emit,
   setExperimental,
+  setUpdate,
 } from "./state.js";
 import { parseHash, hashFor, navigate } from "./router.js";
 import { setSidebarOpen, syncAttention, presenceInfo, mark, activityLine, skeleton } from "./common.js";
@@ -51,6 +52,7 @@ import { applyBioEvent } from "./state.js";
 import { soulView } from "./soul.js";
 import { modelView, modelName } from "./model.js";
 import { inboxView } from "./inbox.js";
+import { updateView, noteVersion } from "./update.js";
 import { inviteModal, joinModal } from "./invites.js";
 import { openSwitcher, shortcutsModal } from "./switcher.js";
 import { notifyForEvent, installAudioUnlock } from "./notifications.js";
@@ -212,6 +214,17 @@ function renderSidebar() {
         ],
         { cls: "foot" },
       ),
+      S.update?.available || S.update?.phase === "restarting"
+        ? navItem(
+            { name: "update" },
+            [
+              h("span.nav-glyph", { "aria-hidden": "true" }, icon("spark", 16)),
+              h("span.nav-text", null, h("span.nav-name", null, "What's new"), h("span.nav-sub", null, S.update.phase === "restarting" ? "Restarting…" : `v${S.update.latest} available`)),
+              h("span.pdot.inline.update", { role: "img", "aria-label": "update available" }),
+            ],
+            { cls: "foot" },
+          )
+        : null,
       h("button.nav-item.foot", { type: "button", dataset: { key: "keys" }, on: { click: shortcutsModal } }, h("span.nav-glyph", { "aria-hidden": "true" }, icon("keyboard", 16)), h("span.nav-name", null, "Shortcuts"), h("kbd", null, "?")),
     ),
   ]);
@@ -281,6 +294,7 @@ function mount() {
   else if (view.name === "soul") current = soulView(main);
   else if (view.name === "model") current = modelView(main);
   else if (view.name === "inbox") current = inboxView(main);
+  else if (view.name === "update") current = updateView(main);
   else current = ownerView(main);
 }
 
@@ -292,7 +306,7 @@ function onRoute() {
   syncTitle();
 }
 
-const PAGE_TITLES = { bio: "Bio", peers: "Peers", model: "Model", mcp: "MCP servers", soul: "Soul", transfers: "Transfers", inbox: "Needs you" };
+const PAGE_TITLES = { update: "What's new", bio: "Bio", peers: "Peers", model: "Model", mcp: "MCP servers", soul: "Soul", transfers: "Transfers", inbox: "Needs you" };
 const timelineRefreshGeneration = new Map();
 
 function syncTitle() {
@@ -424,6 +438,9 @@ function handleEvent(ev) {
     case "experimental":
       setExperimental(ev.enabled);
       break;
+    case "update":
+      setUpdate(ev.update);
+      break;
     default:
       break;
   }
@@ -454,6 +471,7 @@ async function refresh(full) {
   const st = await attempt(() => api.state());
   if (st) {
     setState(st);
+    noteVersion(S.version);
     mount();
   }
   if (!full) return;
@@ -472,7 +490,7 @@ async function refresh(full) {
 
 // ---------------------------------------------------------------- boot
 
-for (const t of ["channels", "transfers", "relay", "mcp", "model", "working", "busy", "requests", "secretRequests", "contextResets"]) on(t, queueSidebar);
+for (const t of ["update", "channels", "transfers", "relay", "mcp", "model", "working", "busy", "requests", "secretRequests", "contextResets"]) on(t, queueSidebar);
 for (const t of ["transfers", "requests", "secretRequests", "contextResets"]) on(t, syncTitle);
 
 // ---------------------------------------------------------------- keyboard

@@ -14,6 +14,7 @@ import { spencerVersion } from "./version.ts";
 const SELF = isBinary() ? "spencer" : "node packages/spencer/src/main.ts";
 const USAGE = `usage: ${SELF} [--data-dir DIR] [--port N] [--name NAME] [--relay URL] [--no-open]
        ${SELF} service install|uninstall|status   (optional: start Spencer at login)
+       ${SELF} update [--check]   install the newest release (single-file binary), or only check for one
        ${SELF} connect [invite] [--invite URL] [--name NAME] [--state-dir DIR]
        ${SELF} mcp t3        stdio MCP server: T3 Code threads, for Spencer (env T3_PROJECT, T3_BIN)
        ${SELF} mcp spencer   stdio MCP server: talk to this Spencer, for other agents (--data-dir, --port)
@@ -55,6 +56,7 @@ async function main(): Promise<void> {
         "no-open": { type: "boolean" },
         version: { type: "boolean", short: "v" },
         V: { type: "boolean" },
+        check: { type: "boolean" },
         help: { type: "boolean", short: "h" },
       },
       strict: true,
@@ -81,6 +83,9 @@ async function main(): Promise<void> {
   }
   if (positionals[0] === "service") {
     process.exit(serviceCommand(positionals[1], dataDir, (m) => process.stdout.write(m)));
+  }
+  if (positionals[0] === "update") {
+    process.exit(await (await import("./update-cli.ts")).updateCommand(dataDir, opts.check === true, (s) => process.stdout.write(s)));
   }
   if (positionals[0] === "mcp") {
     if (opts.port !== undefined) process.env.SPENCER_PORT = opts.port;
@@ -128,7 +133,48 @@ async function main(): Promise<void> {
     }
   }
 
-  const daemon = new Daemon({ dataDir, config: override });
+  // After a self-update: stop cleanly, then replace this process with the new binary (same PID and arguments,
+  // so systemd/launchd/terminal keep it). Without process.execve, a supervised Spencer exits nonzero and is
+  // started again by its supervisor; otherwise it keeps running the old code until restarted by hand.
+  let stopping = false;
+  let restarting = false;
+  const supervised = !!(process.env.INVOCATION_ID || process.env.XPC_SERVICE_NAME);
+  const canExec = typeof (process as { execve?: unknown }).execve === "function";
+  const restart = (): void => {
+    if (restarting || stopping) return;
+    if (!canExec && !supervised) {
+      process.stderr.write("spencer: updated; restart Spencer to run the new version\n");
+      return;
+    }
+    restarting = true;
+    process.stderr.write("spencer: restarting into the new version…\n");
+    void daemon
+      .stop()
+      .catch((e: Error) => process.stderr.write(`spencer: stop failed: ${e.message}\n`))
+      .then(async () => {
+        if (canExec) {
+          try {
+            (process as unknown as { execve(f: string, a: string[], e: NodeJS.ProcessEnv): never }).execve(
+              process.execPath,
+              [process.execPath, ...(isBinary() ? [] : [...process.execArgv, process.argv[1]!]), ...process.argv.slice(2)],
+              { ...process.env, SPENCER_RESTARTED: "1" },
+            );
+          } catch (e) {
+            process.stderr.write(`spencer: re-exec failed: ${(e as Error).message}\n`);
+          }
+        }
+        if (supervised) process.exit(75);
+        // Could not re-exec: keep serving with the code already loaded.
+        restarting = false;
+        await daemon.start();
+      })
+      .catch((e: Error) => {
+        process.stderr.write(`spencer: restart failed: ${e.message}\n`);
+        process.exit(1);
+      });
+  };
+
+  const daemon = new Daemon({ dataDir, config: override, checkUpdates: true, restart });
   try {
     await daemon.start();
   } catch (e) {
@@ -141,10 +187,9 @@ async function main(): Promise<void> {
   const url = `http://127.0.0.1:${daemon.port}/`;
   process.stdout.write(`Spencer "${name}" ${fingerprint} — UI: ${url}\n`);
   // Open the UI when started by hand from a terminal; never under systemd/launchd or with --no-open.
-  const interactive = process.stdout.isTTY && !process.env.INVOCATION_ID;
+  const interactive = process.stdout.isTTY && !process.env.INVOCATION_ID && !process.env.SPENCER_RESTARTED;
   if (!opts["no-open"] && (opts.open || interactive)) openBrowser(url);
 
-  let stopping = false;
   const shutdown = (sig: string) => {
     if (stopping) {
       process.stderr.write(`spencer: ${sig} again, exiting now\n`);

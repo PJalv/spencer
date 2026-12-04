@@ -50,6 +50,7 @@ import { ChannelManager, UserError } from "./channels.ts";
 import { ApiServer } from "./api/http.ts";
 import { OwnerAttachmentStore } from "./api/owner-attachments.ts";
 import { embedded } from "./sea.ts";
+import { Updater } from "./updater.ts";
 import { t3Preset } from "./bridges/t3.ts";
 import { selfCommand } from "./bridges/stdio-server.ts";
 
@@ -74,6 +75,10 @@ export interface DaemonOptions {
   /** Static UI dir. Default: `@spencer/web` webRoot if installed. `null` = placeholder page. */
   webRoot?: string | null;
   tuning?: DaemonTuning;
+  /** Check GitHub Releases for updates (on start, then daily). Off in tests; main.ts turns it on. */
+  checkUpdates?: boolean;
+  /** Restarts the whole process in place after a self-update (main.ts). Absent: one-click update installs but doesn't restart. */
+  restart?: () => void;
 }
 
 async function defaultAgentFactory(core: CoreServices): Promise<AgentService> {
@@ -134,6 +139,7 @@ type Started = {
   transfers?: TransferService;
   agent?: AgentService;
   api?: ApiServer;
+  updater?: Updater;
 };
 
 export class Daemon {
@@ -348,6 +354,15 @@ export class Daemon {
     for (const url of channels.relayUrls()) s.pool.get(url);
     s.outbox.kick();
 
+    s.updater = new Updater({
+      auto: cfg.autoUpdate,
+      onChange: (update) => this.events.emit({ type: "update", update }),
+      ...(this.opts.restart ? { restart: this.opts.restart } : {}),
+      busy: () => this.s.agent?.ownerBusy() ?? false,
+      log,
+    });
+    if (this.opts.checkUpdates && process.env.SPENCER_UPDATE_CHECK !== "0") s.updater.schedule();
+
     const webRoot = this.opts.webRoot === null ? undefined : (this.opts.webRoot ?? (await defaultWebRoot(log)));
     s.api = new ApiServer({
       token: s.token,
@@ -374,6 +389,13 @@ export class Daemon {
       leaveChannel: (ch) => this.leave(ch),
       acceptInvite: (link) => channels.acceptInvite(link),
       setExperimental: (enabled) => this.saveExperimental(enabled),
+      update: {
+        status: () => this.need("updater").status(),
+        check: () => this.need("updater").check(),
+        apply: () => this.need("updater").apply(),
+        setAuto: (enabled) => this.saveAutoUpdate(enabled),
+        ...(this.opts.restart ? { restart: this.opts.restart } : {}),
+      },
       mcpConfig: () => this.need("cfg").mcpServers,
       mcpPresets: () => [t3Preset()],
       spencerBridge: () => selfCommand(["mcp", "spencer", "--data-dir", this.dataDir]),
@@ -401,6 +423,7 @@ export class Daemon {
         this.log(`stop ${name}: ${(e as Error).message}`);
       }
     };
+    s.updater?.stop();
     if (s.api) await step("api", () => s.api!.close());
     if (s.pool) await step("relays", () => s.pool!.stop());
     if (s.outbox) await step("outbox", () => s.outbox!.stop());
@@ -795,6 +818,14 @@ export class Daemon {
   }
 
   /** Turn experimental features on or off, saved in config.json, and re-apply them right away. */
+  saveAutoUpdate(enabled: boolean): ReturnType<Updater["status"]> {
+    if (this.need("cfg").autoUpdate !== enabled) {
+      this.writeConfigKey("autoUpdate", enabled);
+      this.s.cfg = { ...this.need("cfg"), autoUpdate: enabled };
+    }
+    return this.need("updater").setAuto(enabled);
+  }
+
   async saveExperimental(enabled: boolean): Promise<{ enabled: boolean }> {
     if (this.need("cfg").experimental !== enabled) {
       this.writeConfigKey("experimental", enabled);
@@ -913,6 +944,7 @@ export class Daemon {
       mcp: agent?.mcpStatus() ?? [],
       policy: cfg.policy,
       experimental: cfg.experimental,
+      update: this.s.updater?.status(),
       ownerBusy: agent?.ownerBusy() ?? false,
       ownerRun: agent?.ownerRunState?.() ?? { busy: agent?.ownerBusy() ?? false, queue: [] },
       requests: agent?.listRequests?.() ?? [],

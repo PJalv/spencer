@@ -44,7 +44,13 @@ spencer --version                                                     # print in
 spencer --no-open --port 7420 --name "Alice's Spencer" --relay wss://hub.example.com/ws
 spencer service install                                               # optional: start at login (systemd user unit)
 spencer service uninstall
+spencer update                                                        # install the newest release and restart a running Spencer
+spencer update --check                                                # only show what's new
 ```
+
+#### Updates
+
+Spencer checks [GitHub Releases](https://github.com/PJalv/spencer/releases) a minute after it starts and then once a day. When a newer release is out, **What's new** appears in the sidebar with the release notes of every version since yours. For the binary installed by `install.sh`, **Update** downloads the release, checks it against `SHA256SUMS`, makes sure the new binary starts and reports the right version, replaces `~/.local/bin/spencer`, and restarts Spencer in place (same process, so `spencer service` and a terminal both keep it). Your data and settings are not touched. Turn on **Install updates automatically** on that page to skip the click (`"autoUpdate": true` in config.json). Nix and source installs only get the notice. Set `SPENCER_UPDATE_CHECK=0` to turn checks off.
 
 ### Single binary (manual download or build)
 

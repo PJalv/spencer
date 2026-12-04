@@ -15,6 +15,7 @@ import type { WorkBriefItem, WorkBriefStore } from "./work-brief.ts";
 import type { DatabaseSync } from "node:sqlite";
 import type { ChatBody, ConvoRef, CrocInfo, FileBody, Identity, StatusState } from "@spencer/protocol";
 import type { CustomProviderSetup, McpServerConfig, ModelConfig, SpencerConfig, Policy } from "./config.ts";
+import type { UpdateStatus } from "./updater.ts";
 
 // ---------------------------------------------------------------- API shapes
 
@@ -296,6 +297,7 @@ export type DaemonEvent =
   | { type: "bio"; bio: BioStatus }
   | { type: "peer_bio"; ch: string; id: string; about: string | null; aboutAt: number | null }
   | { type: "experimental"; enabled: boolean }
+  | { type: "update"; update: UpdateStatus }
   | { type: "channel"; channel: Channel }
   | { type: "channel_removed"; ch: string }
   | { type: "message"; ch: string; message: ChannelMessage }

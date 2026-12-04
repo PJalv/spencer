@@ -6,6 +6,7 @@ export const S = {
   bio: null,
   peerBios: new Map(), // channel id -> Map(peer id -> latest received bio)
   version: "",
+  update: null, // UpdateStatus from the daemon (updater.ts), or null
   me: null, // {id, name, fingerprint}
   relay: { url: "", connected: false },
   relays: [], // {url, connected}[] when the daemon reports each relay in use
@@ -102,6 +103,7 @@ export function isViewing(ch) {
 
 export function setState(st) {
   if (typeof st.version === "string") S.version = st.version;
+  S.update = st.update && typeof st.update === "object" ? st.update : null;
   S.me = st.me ?? S.me;
   S.relay = st.relay ?? S.relay;
   S.relays = Array.isArray(st.relays) ? st.relays : [];
@@ -138,7 +140,14 @@ export function setState(st) {
   emit("requests");
   emit("contextResets");
   emit("followups");
+  emit("update");
   if (experimentalChanged) emit("experimental");
+}
+
+export function setUpdate(u) {
+  if (!u || typeof u !== "object") return;
+  S.update = u;
+  emit("update");
 }
 
 export function setExperimental(enabled) {
