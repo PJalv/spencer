@@ -14,7 +14,7 @@ let
   workspace = pkgs.buildNpmPackage {
     pname = "spencer-workspace";
     inherit version src nodejs;
-    npmDepsHash = "sha256-g0mlf5NPud1k/0iQBYHH7UAbBpUwTYn9RJh6DWcpbF0=";
+    npmDepsHash = "sha256-lNkF4QAN0KuiwQIw+eOujojfuO8Im88W6gO/sWqw7Zs=";
     # Install scripts are not needed (esbuild finds its platform binary package directly).
     npmFlags = [ "--ignore-scripts" ];
     npmBuildScript = "build:relay";

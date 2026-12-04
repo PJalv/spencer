@@ -930,7 +930,7 @@ async function api(req: IncomingMessage, url: URL): Promise<unknown> {
       followups: [...followups.values()],
       model,
       p2p: { mode: "files", available: true },
-      version: "0.3.4-dev",
+      version: "0.3.5-dev",
     };
   }
   if (a === "channels" && b && c === "context-reset" && method === "POST") {
