@@ -234,7 +234,8 @@ export interface OwnerRequest {
   text: string;
   /** kind "continue": the incoming message that is waiting for an answer. */
   msgId?: string;
-  state: "pending" | "approved" | "denied";
+  /** withdrawn: the agent took the request back (withdraw_request); nothing ran. */
+  state: "pending" | "approved" | "denied" | "withdrawn";
   createdAt: number;
   decidedAt?: number;
 }

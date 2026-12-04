@@ -33,6 +33,8 @@ export interface ToolDeps {
   /** Record a request for the owner to approve or deny (shown as a card in the owner chat). */
   askOwner?(ch: string, from: string, text: string): Promise<string>;
   delegateToOwner?(ch: string, from: string, task: string): Promise<void>;
+  /** Withdraw a pending ask_owner request; `ch` limits it to one channel's requests (a channel agent). */
+  withdrawRequest?(ch: string | undefined, id: string | undefined, reason: string): Promise<string | { text: string; isError: true }>;
   /** Follow-ups for the conversation `key` (owner or ch:<id>). Return the tool's answer. */
   followups?: {
     schedule(key: string, args: { inMinutes: number; note: string; onReplyFrom?: string; onEvent?: FollowupEventSpec; watch?: boolean; maxWakes?: number }): Promise<string | { text: string; isError: true }>;
@@ -43,8 +45,8 @@ export interface ToolDeps {
   log?(msg: string): void;
 }
 
-export const OWNER_TOOL_NAMES = ["request_secret", "delete_secret", "edit_bio", "update_work_brief", "list_work_brief", "read_peer_profile", "add_memoir_note", "list_peers", "send_message", "send_file", "list_transfers", "read_channel", "create_invite"];
-export const CHANNEL_TOOL_NAMES = ["record_memoir_note", "notify_owner", "ask_owner", "propose_file_send", "list_transfers"];
+export const OWNER_TOOL_NAMES = ["request_secret", "delete_secret", "edit_bio", "update_work_brief", "list_work_brief", "read_peer_profile", "add_memoir_note", "list_peers", "send_message", "send_file", "withdraw_request", "list_transfers", "read_channel", "create_invite"];
+export const CHANNEL_TOOL_NAMES = ["record_memoir_note", "notify_owner", "ask_owner", "withdraw_request", "propose_file_send", "list_transfers"];
 export interface FollowupEventSpec {
   server: string;
   events: { name: string; arguments?: Record<string, unknown> }[];
@@ -392,6 +394,22 @@ export function ownerTools(deps: ToolDeps): ToolSpec[] {
         } catch (e) {
           return fail(`could not send the file: ${(e as Error).message}`);
         }
+      },
+    },
+    {
+      name: "withdraw_request",
+      description:
+        "Withdraw a pending ask_owner approval request (its Approve/Deny card closes as withdrawn; nothing runs). " +
+        "Use it when the request is no longer wanted: your owner says so, the peer takes it back, or it was handled another way. " +
+        "In a channel you can only withdraw this channel's requests. Without an id it withdraws the only pending one, or lists them.",
+      parameters: schema({ id: str("Request id (optional when only one is pending)"), reason: { type: "string", maxLength: 300, description: "Why, in a few words (optional)" } }),
+      async execute(args: { id?: string; reason?: string }, ctx) {
+        if (!deps.withdrawRequest) return fail("withdrawing requests is not available");
+        const ch = ctx.conversationKey === "owner" ? undefined : channelOfKey(core, ctx);
+        if (ctx.conversationKey !== "owner" && !ch) return fail("not in a channel conversation");
+        const id = typeof args.id === "string" && args.id.trim() ? args.id.trim() : undefined;
+        const reason = typeof args.reason === "string" ? args.reason.trim().slice(0, 300) : "";
+        return deps.withdrawRequest(ch?.id, id, reason);
       },
     },
     {

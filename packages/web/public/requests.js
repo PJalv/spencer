@@ -46,7 +46,8 @@ export function requestCard(id, fallback = {}) {
     foot = h("div.ask-foot", null, h("p.ask-hint", null, "If you approve, your Spencer does it and reports back to the channel."), h("div.ask-actions", null, deny, approve));
   } else {
     const when = r?.decidedAt ? h("time", { datetime: new Date(r.decidedAt).toISOString(), title: timeFull(r.decidedAt) }, timeShort(r.decidedAt)) : null;
-    foot = h("div.ask-foot.decided", null, icon(state === "approved" ? "check" : "close", 14), h("span", null, state === "approved" ? "You approved this" : "You denied this", when ? " at " : null, when));
+    const done = { approved: "You approved this", denied: "You denied this", withdrawn: "Withdrawn by your Spencer" }[state] ?? state;
+    foot = h("div.ask-foot.decided", null, icon(state === "approved" ? "check" : "close", 14), h("span", null, done, when ? " at " : null, when));
   }
 
   let bodyNode;

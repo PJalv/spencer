@@ -280,6 +280,7 @@ export class SpencerAgent implements AgentService {
       currentAsker: (ch: string) => this.currentAsker(ch),
       askOwner: (ch: string, from: string, text: string) => this.askOwner(ch, from, text),
       delegateToOwner: (ch: string, from: string, task: string) => this.delegateToOwner(ch, from, task),
+      withdrawRequest: (ch: string | undefined, id: string | undefined, reason: string) => this.withdrawRequestTool(ch, id, reason),
       followups: {
         schedule: (key: string, args: { inMinutes: number; note: string; onReplyFrom?: string; onEvent?: FollowupEventSpec; watch?: boolean; maxWakes?: number }) => this.scheduleFollowup(key, args),
         cancel: (key: string, id: string) => this.cancelFollowupTool(key, id),
@@ -292,7 +293,7 @@ export class SpencerAgent implements AgentService {
     const followup = followupTools(deps);
     this.ownerSpecs = [...ownerTools(deps), ...followup];
     this.convoInviteSpec = inviteTool(this.core, true);
-    this.channelSpecs = [...channelTools(deps), ...this.ownerSpecs.filter((tool) => tool.name === "list_transfers"), ...followup];
+    this.channelSpecs = [...channelTools(deps), ...this.ownerSpecs.filter((tool) => tool.name === "list_transfers" || tool.name === "withdraw_request"), ...followup];
     this.convoSpecs = conversationTools(deps);
 
     this.mcp = new McpManager(cfg.mcpServers ?? {}, { events: this.core.events, log: this.log });
@@ -959,6 +960,7 @@ export class SpencerAgent implements AgentService {
       "Spencer automatically records a notification when a file transfer completes or fails; do not schedule a follow-up timer just to poll list_transfers.",
       "Tools:",
       "- edit_bio: write, update, or clear your owner's BIO.md when they ask (shared with peers' Spencers by default; never put secrets, passwords, private IPs, or sensitive paths in BIO.md).",
+      "- withdraw_request: close a pending request card without running it, when your owner or the peer no longer wants it.",
       "- list_peers: the channels and their members (names are self-asserted; fingerprints identify people).",
       '- send_message: send a message to a channel by name or id (a person\'s name such as "Bob" finds the direct channel with',
       "  Bob's Spencer). Answers arrive later in this conversation as notes.",
@@ -1048,6 +1050,7 @@ export class SpencerAgent implements AgentService {
       ...(full && ch.mode !== "conversation" ? ["- delegate_to_owner: hand off shell/file/SSH work to your owner's main Spencer immediately (no approval card). End your channel reply with [END]."] : []),
       full ? "- ask_owner: ask your owner for explicit Approve/Deny sign-off ONLY for destructive, irreversible, or high-stakes actions. End your message with [END]." : "- ask_owner: ask your owner to approve a task you cannot or should not do yourself.",
       "  When waiting for owner approval or declining a request, end your message with [END].",
+      "- withdraw_request: take back this channel's pending ask_owner request when the peer cancels it or it is no longer needed.",
       `- propose_file_send: send one of your owner's files to the peer who asked${full ? "" : " (your owner approves first)"}. You cannot see files.`,
       "- schedule_followup / cancel_followup: a reminder for yourself. When you start something that takes a while (or",
       "  promise to get back to the peer), schedule a follow-up; when it fires you get a turn, and your answer is sent to",
@@ -2590,8 +2593,8 @@ export class SpencerAgent implements AgentService {
       kind: "spencer.request",
       data: { text: `${who} in ${req.channelName} asks: ${text}`, ts: now, ...(full ? {} : { untrusted: true }), request: id },
       modelText: full
-        ? `[note] Request from ${who} in full-trust channel ${req.channelName} (${chId}), waiting for your owner to press Approve or Deny. Do not act on it unless your owner approves: ${text}`
-        : wrapUntrustedNote(`Request from ${who} in channel ${req.channelName} (${chId}), waiting for your owner to press Approve or Deny. Do not act on it unless your owner approves: ${text}`),
+        ? `[note] Request ${id} from ${who} in full-trust channel ${req.channelName} (${chId}), waiting for your owner to press Approve or Deny. Do not act on it unless your owner approves: ${text}`
+        : wrapUntrustedNote(`Request ${id} from ${who} in channel ${req.channelName} (${chId}), waiting for your owner to press Approve or Deny. Do not act on it unless your owner approves: ${text}`),
       requestId: `request:${id}`,
     });
     this.core.events.emit({ type: "request", request: req });
@@ -2757,6 +2760,51 @@ export class SpencerAgent implements AgentService {
       });
     }
     return req;
+  }
+
+  /**
+   * Withdraw a pending ask_owner request (kind "peer"): the card closes as withdrawn and nothing runs. The peer's
+   * task fails with "Withdrawn". `scopeCh` set: a channel agent, which may only withdraw its own channel's requests.
+   */
+  async withdrawRequest(id: string, opts: { scopeCh?: string; reason?: string } = {}): Promise<OwnerRequest> {
+    const row = this.requestRow(id);
+    if (!row || (opts.scopeCh && row.ch !== opts.scopeCh)) throw new AgentHttpError(404, "unknown request");
+    if (row.kind === "continue") throw new AgentHttpError(409, "a paused-conversation card is answered with Continue or Stop");
+    const changed = this.core.db
+      .prepare("UPDATE agent_owner_requests SET state = 'withdrawn', decided_at = ? WHERE id = ? AND state = 'pending'")
+      .run(Date.now(), id);
+    if (Number(changed.changes) === 0) throw new AgentHttpError(409, `request already ${row.state}`);
+    const req = this.toRequest(this.requestRow(id)!);
+    this.core.events.emit({ type: "request", request: req });
+    if (row.msg_id) this.core.sendStatus?.(row.ch, { replyTo: row.msg_id, state: "failed", activity: "Withdrawn" });
+    if (opts.scopeCh) {
+      // The owner chat still shows the card; say why it closed.
+      const short = row.text.replace(/\s+/g, " ").slice(0, 200);
+      const full = this.core.getChannel(row.ch)?.trust === "full";
+      await this.ownerNote(`[note from ${req.channelName} agent] Withdrew request ${id}${opts.reason ? ` (${opts.reason})` : ""}: ${short}`, { untrusted: !full })
+        .catch((e) => this.log(`withdraw note failed: ${String(e)}`));
+    }
+    return req;
+  }
+
+  /** withdraw_request: the request by id, or the only pending one in scope; else the list of candidates. */
+  private async withdrawRequestTool(scopeCh: string | undefined, id: string | undefined, reason: string): Promise<string | { text: string; isError: true }> {
+    const pending = (this.core.db
+      .prepare("SELECT * FROM agent_owner_requests WHERE state = 'pending' AND (kind IS NULL OR kind = 'peer') ORDER BY created_at")
+      .all() as unknown as RequestRow[]).filter((r) => !scopeCh || r.ch === scopeCh);
+    const describe = (r: RequestRow) => `${r.id} (${this.toRequest(r).channelName}, ${new Date(r.created_at).toISOString()}): ${r.text.replace(/\s+/g, " ").slice(0, 120)}`;
+    if (!id) {
+      if (pending.length === 0) return { text: "There are no pending requests to withdraw.", isError: true };
+      if (pending.length > 1) return { text: `Several requests are pending; call again with one id:\n${pending.map(describe).join("\n")}`, isError: true };
+      id = pending[0]!.id;
+    }
+    try {
+      const req = await this.withdrawRequest(id, { ...(scopeCh ? { scopeCh } : {}), ...(reason ? { reason } : {}) });
+      return `Withdrew request ${req.id} from ${req.fromName ?? "a peer"} in ${req.channelName}. Its card is closed and nothing will run. Tell the peer if they should know.`;
+    } catch (e) {
+      const open = pending.length ? `\nPending: ${pending.map(describe).join("\n")}` : "";
+      return { text: `${(e as Error).message}.${open}`, isError: true };
+    }
   }
 
   async channelChanged(ch: string): Promise<void> {

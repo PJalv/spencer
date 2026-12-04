@@ -324,15 +324,19 @@ if no usable link is available. See [P2P design](P2P.md) for details.
 
 ### 7.1 Conversations (pi-durable 1.5.2, behind `AgentRuntime`)
 - **Owner conversation**: the pi-durable root conversation. The owner's tools: `list_peers`, `send_message`,
-  `send_file`, `list_transfers`, `read_channel`, `create_invite`, `schedule_followup`, `cancel_followup`, MCP tools,
+  `send_file`, `list_transfers`, `read_channel`, `create_invite`, `withdraw_request`, `schedule_followup`, `cancel_followup`, MCP tools,
   and optionally CodingTools (`policy.ownerCodingTools`).
-- **Channel conversation**: one ownerless conversation per channel. Its tools are `notify_owner`, `ask_owner`,
+- **Channel conversation**: one ownerless conversation per channel. Its tools are `notify_owner`, `ask_owner`, `withdraw_request`,
   `propose_file_send`, `schedule_followup` and `cancel_followup`, plus MCP tools depending on the channel's **trust** level. It never gets a shell or file reads.
   - `standard` (default): peer messages are *untrusted data* (`<peer_message untrusted="true">`). Only the MCP tools
     in `allowedMcpTools`. Anything else goes through `ask_owner`: a request card in the owner chat with
     Approve / Deny (an `OwnerRequest` of kind `"peer"`). Approve submits an owner message ("I approve this request …") to the owner conversation, which does
     the task with its full tools and reports back with `send_message`. Deny sends "My owner declined …" with
     `final: true` and `hop = 4` (the cap of Spencers that predate `final`), so the peer's agent doesn't answer it.
+    A pending request can also be **withdrawn** with the `withdraw_request` tool: by the owner conversation (any
+    request) or by the channel agent that asked (its own channel's requests only). The card closes as `withdrawn`,
+    nothing runs, the peer's task gets status `failed` with activity "Withdrawn", and a channel agent's withdrawal
+    leaves a note in the owner chat. Approve or Deny after that answers 409.
   - `full`: every MCP tool; peer messages are wrapped as `<peer_message trust="full">`; outgoing files in the
     channel need no approval (whoever asked).
   - Each MCP call made from a channel conversation leaves an audit note in the owner chat.
@@ -636,7 +640,7 @@ interface OwnerRequest { id: string;
   ch: string; channelName: string; from: string; fromName?: string;
   text: string;
   msgId?: string;              // continue: the incoming message that will be answered on approve
-  state: "pending"|"approved"|"denied"; createdAt: number; decidedAt?: number }
+  state: "pending"|"approved"|"denied"|"withdrawn"; createdAt: number; decidedAt?: number }
 interface ChannelMessage { id: string; ch: string; from: string; fromName?: string; mine: boolean;
   ts: number; seq?: number; type: string; text?: string; hop?: number; by?: "human"|"agent";
   replyTo?: string; mentions?: string[];   // mentions: identity ids
