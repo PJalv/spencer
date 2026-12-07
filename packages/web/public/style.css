@@ -3198,6 +3198,67 @@ details[open] > summary > .icon:last-child,
 
 /* ------------------------------------------------------------ toasts */
 
+/* Sign-in problems of MCP servers, on every page (mcp-alert.js). */
+.mcp-alert {
+  position: fixed;
+  z-index: 59;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  padding: 6px 8px 6px 14px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--bad);
+  background: var(--bad-soft);
+  border: 1px solid color-mix(in srgb, var(--bad) 35%, transparent);
+  border-radius: 12px;
+  box-shadow: var(--shadow-pop);
+}
+.mcp-alert[hidden] {
+  display: none;
+}
+.mcp-alert.attn {
+  color: var(--attn);
+  background: var(--attn-soft);
+  border-color: var(--attn-line);
+}
+.mcp-alert-text {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+.conn:not([hidden]) ~ .mcp-alert {
+  top: 52px;
+}
+.mcp-tools-box > summary {
+  cursor: pointer;
+  width: max-content;
+  padding: 2px 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+.mcp-tools-box > summary:hover {
+  color: var(--ink);
+}
+.mcp-tools-box[open] > summary {
+  margin-bottom: 6px;
+}
+.mcp-test {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+}
+.mcp-test.bad {
+  color: var(--bad);
+}
+
 .toasts {
   position: fixed;
   z-index: 70;

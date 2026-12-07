@@ -250,6 +250,22 @@ function remember(tag) {
  */
 export function describeEvent(ev, prev) {
   switch (ev?.type) {
+    case "mcp": {
+      // A server's sign-in newly expired, went missing or is about to expire. `prev` is the server list before.
+      if (!Array.isArray(ev.servers) || !Array.isArray(prev)) return null;
+      const before = new Map(prev.map((s) => [s.name, s.auth?.state]));
+      const s = ev.servers.find((x) => x.status !== "disabled" && x.auth && x.auth.state !== "ok" && before.get(x.name) !== x.auth.state);
+      if (!s) return null;
+      const st = s.auth.state;
+      return {
+        category: "attention",
+        tone: "attention",
+        tag: `spencer:mcp-auth:${s.name}:${st}:${s.auth.expiresAt ?? ""}`,
+        title: st === "expiring" ? `MCP server ${s.name}: sign-in expires soon` : st === "signin_required" ? `MCP server ${s.name} needs a sign-in` : `MCP server ${s.name}: sign-in expired`,
+        body: s.auth.kind === "oauth" ? "Sign in again on the MCP servers page." : "Update its token on the MCP servers page.",
+        target: { name: "mcp" },
+      };
+    }
     case "request": {
       const r = ev.request;
       if (!r?.id || r.state !== "pending" || prev?.state === "pending") return null;

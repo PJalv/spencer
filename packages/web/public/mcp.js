@@ -1,4 +1,4 @@
-// MCP servers view: status and tools of each server; add, edit, turn off and remove them (saved in config.json).
+// MCP servers view: status and tools of each server; add, edit, test, sign in, turn off and remove them (saved in config.json).
 import { h, icon, copyText } from "./dom.js";
 import { api, attempt, toast } from "./api.js";
 import { S, on, emit } from "./state.js";
@@ -6,6 +6,62 @@ import { viewHeader, emptyState } from "./common.js";
 import { openModal, field } from "./modal.js";
 
 const STATUS_TEXT = { connected: "connected", error: "error", disabled: "off", connecting: "connecting…" };
+
+/**
+ * Start an OAuth sign-in for an MCP server. Call it from a click: the new tab opens at once (so the popup blocker lets
+ * it through) and goes to the server's sign-in page when the daemon has the URL.
+ */
+export async function signInMcp(name) {
+  const tab = window.open("", "_blank");
+  const r = await attempt(() => api.signInMcpServer(name));
+  if (Array.isArray(r?.servers)) {
+    S.mcp = r.servers;
+    emit("mcp");
+  }
+  if (!r?.authorizationUrl) {
+    tab?.close();
+    if (r?.authorized) toast(`Signed in to ${name}`, "info");
+    return;
+  }
+  if (tab) {
+    tab.opener = null;
+    tab.location.href = r.authorizationUrl;
+    toast(`Finish the sign-in for ${name} in the new tab`, "info");
+  } else {
+    toast(`Allow pop-ups to sign in to ${name}`, "error", { action: { label: "Open", onClick: () => window.open(r.authorizationUrl, "_blank", "noopener") } });
+  }
+}
+
+/** "3 days", "5 hours", "12 minutes". */
+export function durationText(ms) {
+  const m = Math.max(0, Math.round(ms / 60000));
+  if (m < 60) return `${m} minute${m === 1 ? "" : "s"}`;
+  const hrs = Math.round(m / 60);
+  if (hrs < 48) return `${hrs} hour${hrs === 1 ? "" : "s"}`;
+  const d = Math.round(hrs / 24);
+  return `${d} day${d === 1 ? "" : "s"}`;
+}
+
+/** One line for a server whose sign-in needs the owner, or null. */
+export function authProblem(s) {
+  const a = s?.auth;
+  if (!a || s.status === "disabled" || a.state === "ok") return null;
+  if (a.state === "signin_required") return `${s.name} is not signed in`;
+  if (a.state === "expired") return a.kind === "oauth" ? `${s.name}: the sign-in expired` : `${s.name}: the server refused its token`;
+  const left = a.expiresAt ? Date.parse(a.expiresAt) - Date.now() : NaN;
+  return Number.isFinite(left) ? `${s.name}: the sign-in expires in ${durationText(left)}` : `${s.name}: the sign-in expires soon`;
+}
+
+function authPill(a) {
+  if (!a) return null;
+  const left = a.expiresAt ? Date.parse(a.expiresAt) - Date.now() : NaN;
+  const title = a.expiresAt ? `Token expires ${new Date(a.expiresAt).toLocaleString()}` : a.kind === "oauth" ? "OAuth sign-in" : "Authorization header from config.json";
+  if (a.state === "signin_required") return h("span.pill.bad", { title }, "not signed in");
+  if (a.state === "expired") return h("span.pill.bad", { title }, a.kind === "oauth" ? "sign-in expired" : "token refused");
+  if (a.state === "expiring") return h("span.pill.attn", { title }, Number.isFinite(left) ? `expires in ${durationText(left)}` : "expires soon");
+  if (a.kind !== "oauth") return null;
+  return h("span.pill.ok", { title }, Number.isFinite(left) && !a.refreshable ? `signed in · ${durationText(left)} left` : "signed in");
+}
 const NAME_RE = /^[A-Za-z0-9_-]{1,32}$/;
 
 export function mcpView(main) {
@@ -16,6 +72,8 @@ export function mcpView(main) {
   let config = {};
   let presets = [];
   let bridge = null;
+  // Last "Test" outcome per server, shown under its card until the page closes.
+  const tested = new Map();
 
   const apply = (r) => {
     if (!r) return false;
@@ -59,9 +117,16 @@ export function mcpView(main) {
     const headers = h("textarea.input.mono", { rows: 2, placeholder: "Authorization: Bearer …, one per line", spellcheck: "false" });
     headers.value = Object.entries(cur.headers ?? {}).map(([k, v]) => `${k}: ${v}`).join("\n");
     const enabled = h("input", { type: "checkbox", checked: !cur.disabled });
+    const oauth = h("input", { type: "checkbox", checked: !!cur.oauth });
 
     const stdioFields = h("div", null, field("Command", command), field("Arguments", args), field("Working folder", cwd), field("Environment", env, "Visible to anyone who can open this page."));
-    const httpFields = h("div", null, field("URL", url, "Streamable HTTP MCP endpoint."), field("Headers", headers));
+    const httpFields = h(
+      "div",
+      null,
+      field("URL", url, "Streamable HTTP MCP endpoint."),
+      h("label.switch-row", null, oauth, h("span", null, h("strong", null, "Sign in with OAuth"), h("span.hint.block", null, "For servers that ask you to approve Spencer in the browser (for example T3 Code). Spencer keeps the token and warns you before it expires."))),
+      field("Headers", headers),
+    );
     const seg = h("div.segmented", { role: "radiogroup", "aria-label": "Server type" });
     const renderKind = () => {
       seg.replaceChildren(
@@ -96,7 +161,7 @@ export function mcpView(main) {
             if (newName !== name && Object.hasOwn(config, newName)) return toast(`There is already a server named ${newName}`);
             let cfg;
             try {
-              cfg = kind === "http" ? { url: url.value.trim(), headers: pairs(headers.value, ":") } : { command: command.value.trim(), args: lines(args.value), env: pairs(env.value, "="), ...(cwd.value.trim() ? { cwd: cwd.value.trim() } : {}) };
+              cfg = kind === "http" ? { url: url.value.trim(), headers: pairs(headers.value, ":"), ...(oauth.checked ? { oauth: true } : {}) } : { command: command.value.trim(), args: lines(args.value), env: pairs(env.value, "="), ...(cwd.value.trim() ? { cwd: cwd.value.trim() } : {}) };
             } catch (err) {
               return toast(err.message);
             }
@@ -118,7 +183,9 @@ export function mcpView(main) {
             save.disabled = false;
             if (apply(r)) {
               modal.close();
-              toast(editing ? `Saved ${newName}` : `Added ${newName}`, "info");
+              const needsSignIn = S.mcp.find((x) => x.name === newName)?.auth?.state === "signin_required";
+              if (needsSignIn) toast(`${editing ? "Saved" : "Added"} ${newName}. Sign in to use it.`, "attn", { action: { label: "Sign in", onClick: () => signInMcp(newName) } });
+              else toast(editing ? `Saved ${newName}` : `Added ${newName}`, "info");
             }
           },
         },
@@ -191,6 +258,61 @@ export function mcpView(main) {
     return btn;
   };
 
+  // Tool lists start closed; the ones the owner opened stay open when the page re-renders.
+  const openTools = new Set();
+  const toolsDropdown = (s, list) => {
+    const d = h(
+      "details.mcp-tools-box",
+      { open: openTools.has(s.name), on: { toggle: () => (d.open ? openTools.add(s.name) : openTools.delete(s.name)) } },
+      h("summary", null, `Tools (${toolCount(s.tools)})`),
+      list,
+    );
+    return d;
+  };
+
+  const testBtn = (name) => {
+    const btn = h(
+      "button.btn.sm",
+      {
+        type: "button",
+        title: "Connect now and list the tools",
+        on: {
+          click: async () => {
+            btn.disabled = true;
+            btn.textContent = "Testing…";
+            const r = await attempt(() => api.testMcpServer(name));
+            if (r?.result) {
+              tested.set(name, { ...r.result, at: Date.now() });
+              if (r.result.ok) toast(`${name}: OK · ${r.result.tools} tool${r.result.tools === 1 ? "" : "s"} · ${r.result.ms} ms`, "info");
+              else if (r.result.auth && r.result.auth.state !== "ok" && r.result.auth.kind === "oauth") toast(`${name}: ${r.result.error}`, "error", { action: { label: "Sign in", onClick: () => signInMcp(name) } });
+              else toast(`${name}: ${r.result.error ?? "failed"}`);
+            }
+            if (!apply(r)) render();
+          },
+        },
+      },
+      icon("play", 12),
+      "Test",
+    );
+    return btn;
+  };
+
+  const signInBtns = (s, saved) => {
+    if (!saved?.oauth || !s.auth) return [];
+    if (s.auth.state === "ok")
+      return [h("button.btn.sm", { type: "button", title: "Forget the saved token", on: { click: async () => apply(await attempt(() => api.signOutMcpServer(s.name))) } }, "Sign out")];
+    return [h("button.btn.sm.primary", { type: "button", on: { click: () => signInMcp(s.name) } }, s.auth.state === "signin_required" ? "Sign in" : "Sign in again")];
+  };
+
+  const testLine = (name) => {
+    const t = tested.get(name);
+    if (!t) return null;
+    const when = new Date(t.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    return t.ok
+      ? h("p.hint.mcp-test", null, icon("check", 12), ` Tested ${when}: OK, ${t.tools} tool${t.tools === 1 ? "" : "s"}, ${t.ms} ms`)
+      : h("p.hint.mcp-test.bad", null, icon("warn", 12), ` Tested ${when}: failed`);
+  };
+
   const describe = (c) => (c ? ("url" in c ? c.url : [c.command, ...(c.args ?? [])].map(quote).join(" ")) : "");
 
   const render = () => {
@@ -245,17 +367,21 @@ export function mcpView(main) {
             h(`span.dot.${s.status}`, { "aria-hidden": "true" }),
             h("h2", null, s.name),
             h("span.pill.muted", null, s.transport),
+            authPill(s.auth),
             s.events ? h(`span.pill.${s.events.status === "supported" ? "ok" : s.events.status === "revoked" ? "bad" : s.events.status === "error" ? "attn" : "muted"}`, { title: s.events.error ?? "MCP Events" }, s.events.status === "supported" ? `events: ${s.events.eventCount ?? 0}` : s.events.status === "revoked" ? "events: revoked" : s.events.status === "error" ? "events: error" : "events: off") : null,
             h(`span.mcp-status.${s.status}`, null, STATUS_TEXT[s.status] ?? s.status),
             h("span.mcp-count", null, toolCount(s.tools ?? [])),
           ),
           saved ? h("p.mcp-cmdline", { title: describe(saved) }, describe(saved)) : null,
           s.error ? h("p.xfer-error", null, s.error) : null,
+          testLine(s.name),
           !s.error && s.events?.error && (s.events.status === "error" || s.events.status === "revoked")
             ? h("p.xfer-error", null, /mcp events/i.test(s.events.error) ? s.events.error : `MCP Events: ${s.events.error}`)
             : null,
           s.tools?.length
-            ? h(
+            ? toolsDropdown(
+                s,
+                h(
                 "ul.mcp-tools",
                 null,
                 s.tools.map((t) => {
@@ -270,6 +396,7 @@ export function mcpView(main) {
                   });
                   return h(`li${t.enabled === false ? ".off" : ""}`, null, h("label.check", null, box, h("code", { title: t.name }, label)), desc);
                 }),
+                ),
               )
             : null,
           saved
@@ -277,6 +404,8 @@ export function mcpView(main) {
                 "div.mcp-actions",
                 null,
                 h("label.check", null, enabled, h("span", null, "Enabled")),
+                ...signInBtns(s, saved),
+                s.status !== "disabled" ? testBtn(s.name) : null,
                 h("button.btn.sm", { type: "button", on: { click: () => editServer(s.name) } }, "Edit"),
                 removeBtn(s.name),
               )

@@ -56,6 +56,7 @@ import { updateView, noteVersion } from "./update.js";
 import { inviteModal, joinModal } from "./invites.js";
 import { openSwitcher, shortcutsModal } from "./switcher.js";
 import { notifyForEvent, installAudioUnlock } from "./notifications.js";
+import { mountMcpAlert } from "./mcp-alert.js";
 
 const sidebar = document.getElementById("sidebar");
 const main = document.getElementById("main");
@@ -428,8 +429,10 @@ function handleEvent(ev) {
     }
     case "mcp":
       if (Array.isArray(ev.servers)) {
+        const prev = S.mcp;
         S.mcp = ev.servers;
         emit("mcp");
+        notifyForEvent(ev, { prev, navigate });
       }
       break;
     case "model":
@@ -540,6 +543,7 @@ window.addEventListener("hashchange", onRoute);
 
 S.view = parseHash();
 installAudioUnlock();
+mountMcpAlert(document.getElementById("mcp-alert"));
 renderSidebar();
 mount();
 refresh(false);

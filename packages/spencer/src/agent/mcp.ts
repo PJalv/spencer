@@ -5,9 +5,11 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport, getDefaultEnvironment } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
 import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { McpServerConfig } from "../config.ts";
-import type { EventSink, McpServerStatus, McpServerEventsStatus } from "../contracts.ts";
+import type { EventSink, McpServerAuth, McpServerStatus, McpServerEventsStatus, McpTestResult } from "../contracts.ts";
+import { McpOAuthLogins, OAUTH_EXPIRING_MS, SpencerOAuthProvider, type McpOAuthStore } from "./mcp-oauth.ts";
 import { spencerVersion } from "../version.ts";
 import type { ToolSpec } from "./runtime.ts";
 
@@ -16,6 +18,9 @@ const CALL_TIMEOUT_MS = 120_000;
 const CONNECT_TIMEOUT_MS = 30_000;
 const BACKOFF_MIN_MS = 1_000;
 const BACKOFF_MAX_MS = 60_000;
+/** Ping connected HTTP servers this often, so an expired or revoked token shows up before a tool call needs it. */
+const HEALTH_INTERVAL_MS = 5 * 60_000;
+const PING_TIMEOUT_MS = 15_000;
 
 interface McpTool {
   /** Exposed (sanitized) name. */
@@ -106,6 +111,7 @@ export function isAuthRevocationError(error: unknown): boolean {
   while (current && typeof current === "object" && !seen.has(current)) {
     seen.add(current);
     const e = current as { code?: unknown; status?: unknown; statusCode?: unknown; cause?: unknown };
+    if (current instanceof UnauthorizedError) return true;
     if ([e.code, e.status, e.statusCode].some((v) => v === 401 || v === 403 || v === "401" || v === "403")) return true;
     current = e.cause;
   }
@@ -119,10 +125,19 @@ export class McpManager {
   private log: (msg: string) => void;
   private listeners = new Set<() => void>();
   private stopped = false;
+  private healthIntervalMs: number;
+  private oauth?: McpOAuthStore;
+  private logins?: McpOAuthLogins;
+  private healthTimer?: ReturnType<typeof setInterval>;
+  /** Auth states last sent to listeners, so the health check only emits when one changed (for example "expiring"). */
+  private authSig = "";
 
-  constructor(configs: Record<string, McpServerConfig>, opts: { events?: EventSink; log?: (msg: string) => void } = {}) {
+  constructor(configs: Record<string, McpServerConfig>, opts: { events?: EventSink; log?: (msg: string) => void; oauth?: McpOAuthStore; healthIntervalMs?: number } = {}) {
     this.events = opts.events;
     this.log = opts.log ?? (() => {});
+    this.oauth = opts.oauth;
+    if (opts.oauth) this.logins = new McpOAuthLogins(opts.oauth);
+    this.healthIntervalMs = opts.healthIntervalMs ?? HEALTH_INTERVAL_MS;
     for (const [name, config] of Object.entries(configs)) {
       this.servers.set(name, {
         name,
@@ -159,6 +174,9 @@ export class McpManager {
     if (old) {
       this.servers.delete(name);
       await this.teardown(old);
+      const oldUrl = "url" in old.config ? old.config.url : undefined;
+      const newUrl = config && "url" in config && config.oauth ? config.url : undefined;
+      if (oldUrl && oldUrl !== newUrl) this.oauth?.delete(name);
     }
     if (config && !this.stopped) {
       const s: ServerState = {
@@ -179,6 +197,10 @@ export class McpManager {
   /** Start connecting every enabled server; returns at once. */
   start(): void {
     for (const s of this.servers.values()) if (s.status !== "disabled") void this.connect(s);
+    if (this.healthIntervalMs > 0 && !this.healthTimer) {
+      this.healthTimer = setInterval(() => void this.health(), this.healthIntervalMs);
+      this.healthTimer.unref?.();
+    }
   }
 
   /** Called whenever a server's status or tool list changes. */
@@ -197,18 +219,96 @@ export class McpManager {
       };
       if (s.error) out.error = s.error;
       if (s.events !== undefined) out.events = s.events;
+      const auth = this.authOf(s);
+      if (auth) out.auth = auth;
       return out;
     });
   }
 
+  /** The server's config with its current OAuth access token as an `Authorization` header (for MCP Events). */
   serverConfig(name: string): McpServerConfig | undefined {
     const s = this.servers.get(name);
-    return s && !s.config.disabled ? { ...s.config } : undefined;
+    return s && !s.config.disabled ? this.effectiveConfig(s) : undefined;
   }
 
   httpServers(): { name: string; url: string; headers?: Record<string, string>; status: McpServerStatus["status"]; revoked: boolean }[] {
-    return [...this.servers.values()].flatMap((s) => "url" in s.config && !s.config.disabled
-      ? [{ name: s.name, url: s.config.url, ...(s.config.headers ? { headers: { ...s.config.headers } } : {}), status: s.status, revoked: !!s.revoked }] : []);
+    return [...this.servers.values()].flatMap((s) => {
+      const c = this.effectiveConfig(s);
+      return "url" in c && !c.disabled ? [{ name: s.name, url: c.url, ...(c.headers ? { headers: { ...c.headers } } : {}), status: s.status, revoked: !!s.revoked }] : [];
+    });
+  }
+
+  /**
+   * Check a server now. A connected server is pinged and its tools listed again; any other server (including one whose
+   * sign-in failed) gets a fresh connection. Resolves with the outcome; never throws for a known server.
+   */
+  async test(name: string): Promise<McpTestResult> {
+    const s = this.servers.get(name);
+    if (!s) throw new Error(`unknown MCP server: ${name}`);
+    const t0 = Date.now();
+    const done = (error?: string): McpTestResult => {
+      const auth = this.authOf(s);
+      const ok = !error && s.status === "connected";
+      const err = error ?? (ok ? undefined : s.error ?? `status: ${s.status}`);
+      return { ok, status: s.status, ms: Date.now() - t0, ...(ok ? { tools: s.tools.length } : {}), ...(err ? { error: err } : {}), ...(auth ? { auth } : {}) };
+    };
+    if (s.config.disabled) return done("The server is turned off.");
+    if (s.status === "connected" && s.client) {
+      const client = s.client;
+      const generation = s.generation;
+      try {
+        await client.ping({ timeout: PING_TIMEOUT_MS });
+        const tools = await this.listTools(s.name, client);
+        if (s.generation === generation) {
+          s.tools = tools;
+          this.changed();
+        }
+        return done();
+      } catch (e) {
+        if (s.generation !== generation) return done();
+        if (isAuthRevocationError(e)) {
+          this.authFailed(s, e);
+          return done();
+        }
+        // Anything else: try a fresh connection below.
+      }
+    }
+    await this.reconnectState(s);
+    return done();
+  }
+
+  /** Drop the connection (and a failed sign-in) and connect again now. */
+  async reconnect(name: string): Promise<void> {
+    const s = this.servers.get(name);
+    if (s && !s.config.disabled) await this.reconnectState(s);
+  }
+
+  /** Start an OAuth sign-in for an HTTP server that has `oauth: true`. */
+  async signIn(name: string, redirectUrl: string): Promise<{ authorizationUrl?: string; authorized?: boolean }> {
+    const s = this.servers.get(name);
+    if (!s) throw new Error(`unknown MCP server: ${name}`);
+    if (!("url" in s.config) || !s.config.oauth) throw new Error(`MCP server ${name} does not use OAuth sign-in`);
+    if (!this.logins) throw new Error("OAuth sign-in is not available");
+    const r = await this.logins.start(name, s.config.url, redirectUrl);
+    if (r.authorized) void this.reconnectState(s);
+    return r;
+  }
+
+  /** Finish a sign-in from the browser callback and reconnect the server. Returns the server name. */
+  async finishSignIn(state: string, code: string): Promise<string> {
+    if (!this.logins) throw new Error("OAuth sign-in is not available");
+    const name = await this.logins.finish(state, code);
+    const s = this.servers.get(name);
+    if (s && !s.config.disabled) void this.reconnectState(s);
+    return name;
+  }
+
+  /** Forget a server's OAuth tokens; it then shows "sign-in required". */
+  async signOut(name: string): Promise<void> {
+    this.oauth?.delete(name);
+    const s = this.servers.get(name);
+    if (s && !s.config.disabled) await this.reconnectState(s);
+    else this.changed();
   }
 
   setEventsStatus(name: string, events: McpServerEventsStatus | undefined): void {
@@ -218,9 +318,87 @@ export class McpManager {
     this.changed();
   }
 
+  private async reconnectState(s: ServerState): Promise<void> {
+    s.revoked = false;
+    s.attempt = 0;
+    await this.teardown(s);
+    if (this.servers.get(s.name) === s && !s.config.disabled) await this.connect(s);
+  }
+
+  /** The server refused our credentials: stop retrying until the owner signs in again or presses Test. */
+  private authFailed(s: ServerState, error: unknown): void {
+    const formatted = formatMcpError(error, this.effectiveConfig(s));
+    s.revoked = true;
+    s.status = "error";
+    s.error = `authorization failed / revoked: ${formatted}`;
+    s.tools = [];
+    void this.teardown(s);
+    this.changed();
+  }
+
+  /** Ping connected HTTP servers; emit when an auth state changed with time (a token is now expiring or expired). */
+  private async health(): Promise<void> {
+    if (this.stopped) return;
+    for (const s of [...this.servers.values()]) {
+      if (s.transport !== "http" || s.status !== "connected" || !s.client) continue;
+      const generation = s.generation;
+      try {
+        await s.client.ping({ timeout: PING_TIMEOUT_MS });
+      } catch (e) {
+        if (this.stopped || s.generation !== generation) continue;
+        if (isAuthRevocationError(e)) {
+          this.authFailed(s, e);
+          continue;
+        }
+        s.status = "error";
+        s.error = `health check failed: ${formatMcpError(e, this.effectiveConfig(s))}`;
+        s.tools = [];
+        await this.teardown(s);
+        this.changed();
+        this.schedule(s);
+      }
+    }
+    if (!this.stopped && this.authSignature() !== this.authSig) this.changed();
+  }
+
+  private authSignature(): string {
+    return JSON.stringify([...this.servers.values()].map((s) => [s.name, this.authOf(s)?.state]));
+  }
+
+  private authOf(s: ServerState): McpServerAuth | undefined {
+    if (!("url" in s.config) || s.config.disabled) return undefined;
+    if (s.config.oauth) {
+      const info = this.oauth?.info(s.name, s.config.url) ?? { signedIn: false, refreshable: false };
+      const now = Date.now();
+      const left = info.expiresAt !== undefined ? info.expiresAt - now : undefined;
+      const state: McpServerAuth["state"] = !info.signedIn
+        ? "signin_required"
+        : s.revoked || (left !== undefined && left <= 0 && !info.refreshable)
+          ? "expired"
+          : left !== undefined && left < OAUTH_EXPIRING_MS && !info.refreshable
+            ? "expiring"
+            : "ok";
+      return {
+        kind: "oauth",
+        state,
+        ...(info.expiresAt !== undefined ? { expiresAt: new Date(info.expiresAt).toISOString() } : {}),
+        ...(info.refreshable ? { refreshable: true } : {}),
+      };
+    }
+    const hasToken = Object.keys(s.config.headers ?? {}).some((k) => k.toLowerCase() === "authorization");
+    if (!hasToken && !s.revoked) return undefined;
+    return { kind: "token", state: s.revoked ? "expired" : "ok" };
+  }
+
+  private effectiveConfig(s: ServerState): McpServerConfig {
+    if (!("url" in s.config) || !s.config.oauth) return { ...s.config };
+    const token = this.oauth?.accessToken(s.name, s.config.url);
+    return token ? { ...s.config, headers: { ...(s.config.headers ?? {}), Authorization: `Bearer ${token}` } } : { ...s.config };
+  }
+
   markRevoked(name: string, error: string): void {
     const s = this.servers.get(name); if (!s) return;
-    const formatted = formatMcpError(error, s.config);
+    const formatted = formatMcpError(error, this.effectiveConfig(s));
     s.revoked = true;
     s.status = "error";
     s.error = /^authorization failed/i.test(formatted) ? formatted : `authorization failed / revoked: ${formatted}`;
@@ -251,6 +429,8 @@ export class McpManager {
 
   async stop(): Promise<void> {
     this.stopped = true;
+    if (this.healthTimer) clearInterval(this.healthTimer);
+    this.healthTimer = undefined;
     await Promise.all([...this.servers.values()].map((s) => this.teardown(s)));
     this.listeners.clear();
   }
@@ -281,12 +461,15 @@ export class McpManager {
       if (parts.length === 0 && res.structuredContent !== undefined) parts.push(JSON.stringify(res.structuredContent));
       return { text: cap(parts.join("\n")), isError: res.isError === true };
     } catch (e) {
-      return { text: `MCP call failed: ${formatMcpError(e, s.config)}`, isError: true };
+      const text = `MCP call failed: ${formatMcpError(e, this.effectiveConfig(s))}`;
+      if (s.transport === "http" && isAuthRevocationError(e)) this.authFailed(s, e);
+      return { text, isError: true };
     }
   }
 
   private changed(): void {
     if (this.stopped) return;
+    this.authSig = this.authSignature();
     this.events?.emit({ type: "mcp", servers: this.status() });
     for (const l of [...this.listeners]) {
       try {
@@ -308,7 +491,20 @@ export class McpManager {
     try {
       let transport: StdioClientTransport | StreamableHTTPClientTransport;
       if ("url" in s.config) {
-        transport = new StreamableHTTPClientTransport(new URL(s.config.url), { requestInit: { headers: s.config.headers ?? {} } });
+        let authProvider: SpencerOAuthProvider | undefined;
+        if (s.config.oauth) {
+          const store = this.oauth;
+          if (!store || !store.info(s.name, s.config.url).signedIn) {
+            s.revoked = true;
+            s.status = "error";
+            s.error = "sign-in required: open MCP servers and press Sign in";
+            s.tools = [];
+            this.changed();
+            return;
+          }
+          authProvider = new SpencerOAuthProvider(store, s.name, s.config.url);
+        }
+        transport = new StreamableHTTPClientTransport(new URL(s.config.url), { requestInit: { headers: s.config.headers ?? {} }, ...(authProvider ? { authProvider } : {}) });
       } else {
         transport = new StdioClientTransport({
           command: s.config.command,
@@ -333,7 +529,7 @@ export class McpManager {
         this.changed();
         this.schedule(s);
       };
-      client.onerror = (e) => this.log(`mcp ${s.name}: ${formatMcpError(e, s.config)}`);
+      client.onerror = (e) => this.log(`mcp ${s.name}: ${formatMcpError(e, this.effectiveConfig(s))}`);
       await client.connect(transport, { timeout: CONNECT_TIMEOUT_MS });
       if (this.stopped || s.generation !== generation) {
         await client.close().catch(() => {});
@@ -346,7 +542,7 @@ export class McpManager {
             s.tools = await this.listTools(s.name, client);
             this.changed();
           } catch (e) {
-            this.log(`mcp ${s.name}: relisting tools failed: ${formatMcpError(e, s.config)}`);
+            this.log(`mcp ${s.name}: relisting tools failed: ${formatMcpError(e, this.effectiveConfig(s))}`);
           }
         });
       }
@@ -356,7 +552,7 @@ export class McpManager {
       this.changed();
     } catch (e) {
       if (this.stopped || s.generation !== generation) return;
-      const msg = formatMcpError(e, s.config);
+      const msg = formatMcpError(e, this.effectiveConfig(s));
       s.revoked = s.transport === "http" && isAuthRevocationError(e);
       s.status = "error";
       s.error = (s.revoked ? "authorization failed / revoked: " : "") + msg + (stderrTail ? ` (${stderrTail.trim().split("\n").pop()})` : "");

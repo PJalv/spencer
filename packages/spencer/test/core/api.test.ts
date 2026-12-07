@@ -424,6 +424,53 @@ test("http api: MCP servers are added, edited and removed from the UI, saved in 
   }
 });
 
+test("http api: MCP Test, OAuth sign-in start, browser callback (no API token) and sign-out", async () => {
+  const t = tempDir();
+  const relay = await relayAt(t.dir);
+  const dir = join(t.dir, "a");
+  mkdirSync(dir);
+  const A = await startNode(dir, relay.url, "Alice");
+  try {
+    const port = A.daemon.port;
+    const H = { "X-Spencer-Token": A.daemon.token };
+    const saved = () => JSON.parse(readFileSync(join(dir, "config.json"), "utf8")).mcpServers;
+    assert.equal((await http(port, "PUT", "/api/mcp/servers/web", { headers: H, body: { url: "https://example.com/mcp", oauth: "yes" } })).status, 400);
+    assert.equal((await http(port, "PUT", "/api/mcp/servers/web", { headers: H, body: { url: "https://example.com/mcp", oauth: true } })).status, 200);
+    assert.deepEqual(saved(), { web: { url: "https://example.com/mcp", oauth: true } });
+
+    assert.equal((await http(port, "POST", "/api/mcp/servers/nope/test", { headers: H })).status, 404);
+    assert.equal((await http(port, "POST", "/api/mcp/servers/web/test")).status, 401, "API token required");
+    const tested = await http(port, "POST", "/api/mcp/servers/web/test", { headers: H });
+    assert.equal(tested.status, 200);
+    assert.equal(tested.json().result.ok, true);
+    assert.ok(Array.isArray(tested.json().servers));
+
+    const started = await http(port, "POST", "/api/mcp/servers/web/signin", { headers: H });
+    assert.equal(started.status, 200);
+    assert.equal(started.json().authorizationUrl, "https://auth.example/authorize?client_id=c");
+    assert.deepEqual(A.agent().mcpSignIns, [["web", `http://127.0.0.1:${port}/mcp-oauth/callback`]], "callback on the host the UI uses");
+
+    const good = await http(port, "GET", "/mcp-oauth/callback?code=c&state=good-state");
+    assert.equal(good.status, 200);
+    assert.match(good.text, /signed in to web/);
+    const bad = await http(port, "GET", "/mcp-oauth/callback?code=c&state=other");
+    assert.equal(bad.status, 400);
+    assert.match(bad.text, /unknown or expired/);
+    assert.ok(!bad.text.includes("<b>x</b>"), "error text is escaped");
+    const refused = await http(port, "GET", "/mcp-oauth/callback?error=access_denied&state=good-state");
+    assert.equal(refused.status, 400);
+    assert.match(refused.text, /access_denied/);
+    assert.equal((await http(port, "GET", "/mcp-oauth/callback?code=c&state=good-state", { host: "evil.example" })).status, 403, "host check still applies");
+
+    assert.equal((await http(port, "POST", "/api/mcp/servers/web/signout", { headers: H })).status, 200);
+    assert.deepEqual(A.agent().mcpSignOuts, ["web"]);
+  } finally {
+    await A.daemon.stop();
+    await relay.close();
+    t.cleanup();
+  }
+});
+
 test("http api: experimental features are off by default; the gates answer 403 until they are turned on", async () => {
   const t = tempDir();
   const relay = await relayAt(t.dir);

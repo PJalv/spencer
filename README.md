@@ -115,7 +115,8 @@ The config file is `<dataDir>/config.json`. The data dir defaults to `~/.local/s
   "model": { "provider": "anthropic", "modelId": "claude-sonnet-5-5", "apiKeyEnv": "ANTHROPIC_API_KEY" },
   "mcpServers": {
     "fs": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "/home/alice/shared"] },
-    "remote": { "url": "https://example.com/mcp", "headers": { "Authorization": "Bearer …" } }
+    "remote": { "url": "https://example.com/mcp", "headers": { "Authorization": "Bearer …" } },
+    "t3": { "url": "https://t3.example.com/mcp", "oauth": true }
   }
 }
 ```
@@ -123,6 +124,21 @@ The config file is `<dataDir>/config.json`. The data dir defaults to `~/.local/s
 You can also add, edit, turn off and remove MCP servers on the **MCP servers** page; changes are saved to
 `config.json` and apply right away. Uncheck single tools there to turn just those off (saved as `disabledTools`, the
 server's own tool names); for example, keep T3 Code's `thread_list` and `thread_show` but not `thread_start`.
+
+**Test** on a server card connects now and lists the tools, so you can check a server without asking Spencer to use it.
+
+### OAuth sign-in for HTTP servers
+
+Turn on **Sign in with OAuth** for an HTTP server that asks you to approve the client in a browser (for example
+T3 Code's `https://<host>/mcp`). Then press **Sign in** on its card: Spencer finds the server's authorization server,
+registers itself, and opens the sign-in page in a new tab. The browser comes back to
+`http://127.0.0.1:<port>/mcp-oauth/callback` on the same host and port as the UI (it also works through an SSH tunnel).
+The tokens are kept in `<dataDir>/mcp-oauth.json` (mode 0600), not in `config.json`. Spencer refreshes a token when
+the server gave a refresh token.
+
+Spencer pings connected HTTP servers every 5 minutes. When a token runs out within 3 days, has run out, or the
+server refuses it (also a fixed `Authorization` header), the card says so, a bar shows on every page with
+**Sign in again**, and you get a desktop notification if notifications are on.
 
 ### T3 Code
 

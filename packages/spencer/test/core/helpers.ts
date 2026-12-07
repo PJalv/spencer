@@ -126,8 +126,26 @@ export class StubAgent implements AgentService {
     this.changed.push(ch);
   }
   mcpSets: [string, unknown][] = [];
+  mcpSignIns: [string, string][] = [];
+  mcpSignOuts: string[] = [];
   mcpStatus() {
-    return [];
+    const latest = new Map<string, unknown>();
+    for (const [n, c] of this.mcpSets) latest.set(n, c);
+    return [...latest].filter(([, c]) => c !== undefined).map(([name]) => ({ name, transport: "http" as const, status: "connected" as const, tools: [] }));
+  }
+  async testMcpServer(_name: string) {
+    return { ok: true, status: "connected" as const, ms: 1, tools: 0 };
+  }
+  async startMcpSignIn(name: string, redirectUrl: string) {
+    this.mcpSignIns.push([name, redirectUrl]);
+    return { authorizationUrl: "https://auth.example/authorize?client_id=c" };
+  }
+  async finishMcpSignIn(state: string, _code: string) {
+    if (state !== "good-state") throw new Error("This sign-in link is unknown or expired. <b>x</b>");
+    return "web";
+  }
+  async signOutMcpServer(name: string) {
+    this.mcpSignOuts.push(name);
   }
   async setMcpServer(name: string, config: unknown) {
     this.mcpSets.push([name, config]);

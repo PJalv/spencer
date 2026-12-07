@@ -418,8 +418,38 @@ export class ApiServer {
         return this.sendJson(res, status, { error: (e as Error)?.message || "error" });
       }
     }
+    // The browser comes back here from an MCP server's OAuth sign-in. No API token: the one-time `state` is the secret.
+    if (url.pathname === "/mcp-oauth/callback" && req.method === "GET") return this.mcpOAuthCallback(url, res);
     if (req.method !== "GET" && req.method !== "HEAD") return this.sendJson(res, 405, { error: "method not allowed" });
     return this.serveStatic(url.pathname, req, res);
+  }
+
+  private async mcpOAuthCallback(url: URL, res: ServerResponse): Promise<void> {
+    const q = url.searchParams;
+    const state = q.get("state") ?? "";
+    const code = q.get("code") ?? "";
+    let ok = false;
+    let message: string;
+    try {
+      const agent = this.b.agent();
+      if (!agent.finishMcpSignIn) throw new Error("MCP sign-in is not supported");
+      if (q.get("error")) throw new Error(`The server refused the sign-in: ${q.get("error_description") || q.get("error")}`);
+      if (!state || !code) throw new Error("The sign-in reply has no code or state.");
+      const name = await agent.finishMcpSignIn(state, code);
+      ok = true;
+      message = `Spencer is signed in to ${name}. You can close this tab.`;
+    } catch (e) {
+      message = (e as Error).message || "The sign-in failed.";
+      this.b.log(`mcp oauth callback: ${message}`);
+    }
+    const esc = (t: string) => t.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+    const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Spencer · MCP sign-in</title>` +
+      `<style>body{font:15px/1.5 system-ui,sans-serif;max-width:32rem;margin:15vh auto;padding:0 16px;color:#222;background:#fafafa}` +
+      `@media (prefers-color-scheme:dark){body{color:#eee;background:#161616}}h1{font-size:18px}a{color:inherit}</style></head>` +
+      `<body><h1>${ok ? "Signed in" : "Sign-in failed"}</h1><p>${esc(message)}</p><p><a href="/#/mcp">Open MCP servers</a></p></body></html>`;
+    const data = Buffer.from(html);
+    res.writeHead(ok ? 200 : 400, { ...this.securityHeaders(), "Content-Type": "text/html; charset=utf-8", "Content-Length": data.length, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
+    res.end(data);
   }
 
   private async route(method: string, url: URL, req: IncomingMessage): Promise<unknown> {
@@ -859,6 +889,28 @@ export class ApiServer {
       ...(b.spencerBridge ? { spencerBridge: b.spencerBridge() } : {}),
     });
     if (p === "/api/mcp" && method === "GET") return mcpView();
+    if ((m = /^\/api\/mcp\/servers\/([^/]{1,64})\/(test|signin|signout)$/.exec(p)) && method === "POST") {
+      const name = decodeURIComponent(m[1]!);
+      const agent = b.agent();
+      if (!agent.mcpStatus().some((s) => s.name === name)) throw new HttpError(404, `unknown MCP server: ${name}`);
+      if (m[2] === "test") {
+        if (!agent.testMcpServer) throw new HttpError(404, "testing MCP servers is not supported");
+        return { result: await agent.testMcpServer(name), ...mcpView() };
+      }
+      if (m[2] === "signin") {
+        if (!agent.startMcpSignIn) throw new HttpError(404, "MCP sign-in is not supported");
+        // The Host header is one of allowedHosts() (loopback), so the browser that asked can reach the callback.
+        const redirectUrl = `http://${req.headers.host}/mcp-oauth/callback`;
+        try {
+          return { ...(await agent.startMcpSignIn(name, redirectUrl)), ...mcpView() };
+        } catch (e) {
+          throw new HttpError(502, `sign-in could not start: ${(e as Error).message}`);
+        }
+      }
+      if (!agent.signOutMcpServer) throw new HttpError(404, "MCP sign-out is not supported");
+      await agent.signOutMcpServer(name);
+      return mcpView();
+    }
     if ((m = /^\/api\/mcp\/servers\/([^/]{1,64})$/.exec(p)) && (method === "PUT" || method === "DELETE")) {
       if (!b.saveMcpServer) throw new HttpError(404, "editing MCP servers is not supported");
       const name = decodeURIComponent(m[1]!);
