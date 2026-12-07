@@ -285,6 +285,32 @@ export interface McpServerStatus {
   error?: string;
   /** Every tool the server offers; `name` is the exposed name, `remote` the server's own (used by `disabledTools`). */
   tools: { name: string; remote: string; description?: string; enabled: boolean }[];
+  /** Sign-in state of an HTTP server that uses OAuth or an `Authorization` header. */
+  auth?: McpServerAuth;
+}
+
+export interface McpServerAuth {
+  /** `oauth`: Spencer signs in and keeps the tokens; `token`: a fixed `Authorization` header from config.json. */
+  kind: "oauth" | "token";
+  /**
+   * `ok`; `expiring`: the token runs out soon and cannot be refreshed; `expired`: the server refused the token or it ran
+   * out; `signin_required`: OAuth server that was never signed in (or was signed out).
+   */
+  state: "ok" | "expiring" | "expired" | "signin_required";
+  /** ISO time the access token runs out, when known. */
+  expiresAt?: string;
+  /** The token can be refreshed without a new sign-in. */
+  refreshable?: boolean;
+}
+
+/** Result of the "Test" button on the MCP servers page. */
+export interface McpTestResult {
+  ok: boolean;
+  status: McpServerStatus["status"];
+  ms: number;
+  tools?: number;
+  error?: string;
+  auth?: McpServerAuth;
 }
 
 // ---------------------------------------------------------------- events
@@ -555,6 +581,14 @@ export interface AgentService {
   mcpStatus(): McpServerStatus[];
   /** Add, replace or (`undefined`) remove an MCP server while running. */
   setMcpServer?(name: string, config: McpServerConfig | undefined): Promise<void>;
+  /** Check one MCP server now: ping (or reconnect) and list its tools. */
+  testMcpServer?(name: string): Promise<McpTestResult>;
+  /** Start an OAuth sign-in for an HTTP MCP server; the browser comes back to `redirectUrl`. */
+  startMcpSignIn?(name: string, redirectUrl: string): Promise<{ authorizationUrl?: string; authorized?: boolean }>;
+  /** Finish an OAuth sign-in from the browser callback; returns the server name. */
+  finishMcpSignIn?(state: string, code: string): Promise<string>;
+  /** Forget an HTTP MCP server's OAuth tokens. */
+  signOutMcpServer?(name: string): Promise<void>;
   /** Owner requests (`ask_owner`), newest first. */
   listSecretRequests?(): SecretRequest[];
   decideSecretRequest?(id: string, input: SecretDecision): SecretRequest;

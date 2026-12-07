@@ -31,6 +31,7 @@ import type {
   Followup,
   IncomingChat,
   McpServerStatus,
+  McpTestResult,
   McpServerEventsStatus,
   OutgoingChat,
   OwnerAnswer,
@@ -47,6 +48,7 @@ import { ConversationStore, IDLE_MS, type ConvoRow } from "./conversations.ts";
 import type { FakeBrainHooks } from "./fake-brain.ts";
 import type { McpServerConfig } from "../config.ts";
 import { McpManager, formatMcpError } from "./mcp.ts";
+import { McpOAuthStore } from "./mcp-oauth.ts";
 import { discoverMcpEvents, openMcpEventSubscription, validateEventArguments, type McpEventsDiscovery, type McpEventStreamHandle } from "./mcp-events.ts";
 import { ModelManager } from "./model-manager.ts";
 import { OWNER_KEY, PiRuntime, channelKey, type AgentRuntime, type ToolSpec } from "./runtime.ts";
@@ -296,7 +298,7 @@ export class SpencerAgent implements AgentService {
     this.channelSpecs = [...channelTools(deps), ...this.ownerSpecs.filter((tool) => tool.name === "list_transfers" || tool.name === "withdraw_request"), ...followup];
     this.convoSpecs = conversationTools(deps);
 
-    this.mcp = new McpManager(cfg.mcpServers ?? {}, { events: this.core.events, log: this.log });
+    this.mcp = new McpManager(cfg.mcpServers ?? {}, { events: this.core.events, log: this.log, oauth: new McpOAuthStore(this.core.dataDir) });
     this.mcp.onChange(() => { this.syncHttpEventServers(); void this.reconfigureAll(); });
     this.mcp.start();
     const hasPendingWatchUpdate = !!db.prepare("SELECT 1 FROM agent_watch_updates WHERE claimed = 0 LIMIT 1").get();
@@ -2840,6 +2842,25 @@ export class SpencerAgent implements AgentService {
 
   mcpStatus(): McpServerStatus[] {
     return this.mcp?.status() ?? [];
+  }
+
+  async testMcpServer(name: string): Promise<McpTestResult> {
+    if (!this.mcp) throw new Error("MCP is not running");
+    return await this.mcp.test(name);
+  }
+
+  async startMcpSignIn(name: string, redirectUrl: string): Promise<{ authorizationUrl?: string; authorized?: boolean }> {
+    if (!this.mcp) throw new Error("MCP is not running");
+    return await this.mcp.signIn(name, redirectUrl);
+  }
+
+  async finishMcpSignIn(state: string, code: string): Promise<string> {
+    if (!this.mcp) throw new Error("MCP is not running");
+    return await this.mcp.finishSignIn(state, code);
+  }
+
+  async signOutMcpServer(name: string): Promise<void> {
+    await this.mcp?.signOut(name);
   }
 
   /** Resolves once every MCP server connected or failed once (tests). */

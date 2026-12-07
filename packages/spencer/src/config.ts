@@ -67,7 +67,7 @@ export type ModelConfig =
 
 export type McpServerConfig =
   | { command: string; args?: string[]; env?: Record<string, string>; cwd?: string; disabled?: boolean; disabledTools?: string[] }
-  | { url: string; headers?: Record<string, string>; disabled?: boolean; disabledTools?: string[] };
+  | { url: string; headers?: Record<string, string>; /** Sign in with OAuth (tokens live in mcp-oauth.json). */ oauth?: boolean; disabled?: boolean; disabledTools?: string[] };
 
 export interface Policy {
   /**
@@ -279,7 +279,13 @@ export function validateMcpServer(name: string, raw: unknown): McpServerConfig {
       throw new Error("url is not valid");
     }
     if (r.headers !== undefined && !isStrMap(r.headers)) throw new Error("headers must map names to strings");
-    return { url: r.url, ...(r.headers && Object.keys(r.headers).length ? { headers: r.headers as Record<string, string> } : {}), ...disabled };
+    if (r.oauth !== undefined && typeof r.oauth !== "boolean") throw new Error("oauth must be a boolean");
+    return {
+      url: r.url,
+      ...(r.headers && Object.keys(r.headers).length ? { headers: r.headers as Record<string, string> } : {}),
+      ...(r.oauth === true ? { oauth: true } : {}),
+      ...disabled,
+    };
   }
   if (typeof r.command !== "string" || !r.command.trim()) throw new Error("command (or url) is required");
   if (r.args !== undefined && !(Array.isArray(r.args) && r.args.every((a) => typeof a === "string"))) throw new Error("args must be a list of strings");
