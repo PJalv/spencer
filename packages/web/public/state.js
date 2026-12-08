@@ -480,6 +480,17 @@ export function relaysDown() {
   return (S.relays ?? []).filter((r) => r && r.connected === false);
 }
 
+/**
+ * Whether the relay that carries channel `c` is down. Uses the per-relay list so one unreachable hub
+ * does not mark channels on other hubs as offline; falls back to the aggregate flag when the daemon
+ * sends no per-relay entry for this channel's hub.
+ */
+function channelRelayDown(c) {
+  const r = c.relayUrl ? (S.relays ?? []).find((x) => x?.url === c.relayUrl) : undefined;
+  if (r) return r.connected === false;
+  return S.relay?.connected === false;
+}
+
 // ---------------------------------------------------------------- channel status
 // The API sends only {state: "working"|"done", activity}. The richer states are derived here:
 // waiting = something in this channel is waiting for the owner; blocked = it cannot be delivered right now.
@@ -498,7 +509,7 @@ export function channelStatus(c) {
   if (xfer) return { state: "waiting", text: xfer.direction === "out" ? `Waiting on your approval to send ${xfer.name}` : `Wants to send you ${xfer.name}`, owes: true };
   const others = peers(c);
   if (!others.length) return { state: "pending", text: "Invite not used yet" };
-  if (S.loaded && S.wsUp && S.relay && S.relay.connected === false) return { state: "blocked", text: "Relay offline. Messages are queued." };
+  if (S.loaded && S.wsUp && channelRelayDown(c)) return { state: "blocked", text: "Relay offline. Messages are queued." };
   const w = workingIn(c.id)[0];
   if (w) return { state: w.waiting ? "waiting" : /^thinking/i.test(w.activity) ? "thinking" : "working", text: w.activity.replace(/…$/, ""), from: w.from };
   if (c.kind === "group") {
