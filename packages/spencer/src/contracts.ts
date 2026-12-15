@@ -208,6 +208,39 @@ export interface OwnerRunState {
   queue: OwnerQueuedItem[];
   canContinue?: boolean;
   lastFailure?: { reason: string; detail?: string };
+  /** How full the model context is. Absent until it was measured once. */
+  context?: OwnerContextUsage;
+  /** A compaction that runs now, or the last one that failed. Absent when neither. */
+  compaction?: OwnerCompactionState;
+}
+
+/** Estimated size of a conversation's model context against its model's window. */
+export interface OwnerContextUsage {
+  /** Estimated tokens the next request sends: the last measured request plus what came after it. */
+  tokens: number;
+  /** The model's context window (0 when unknown). */
+  window: number;
+  /** Tokens at which a compaction blocks the next request (window minus the reserve). */
+  compactAt: number;
+  /** "provider/modelId". */
+  model: string;
+}
+
+export interface OwnerCompactionState {
+  /** A compaction runs now. */
+  active: boolean;
+  /** What started it: "threshold", "overflow" or "manual". */
+  trigger?: string;
+  /** Whether the next model request waits for it. */
+  blocking?: boolean;
+  attempt?: number;
+  /** A retry is scheduled for this time (ms), after `retryError`. */
+  retryAt?: number;
+  retryError?: string;
+  /** A history too large for one summary request is summarized in parts. */
+  parts?: { done: number; total: number };
+  /** Why the last compaction failed, when no compaction succeeded since. */
+  failure?: string;
 }
 
 /**
@@ -332,7 +365,7 @@ export type DaemonEvent =
   | { type: "owner_reset" }
   | { type: "owner"; item: OwnerItem }
   | { type: "owner_busy"; busy: boolean }
-  | { type: "owner_queue"; queue: OwnerQueuedItem[]; canContinue?: boolean; lastFailure?: { reason: string; detail?: string } }
+  | { type: "owner_queue"; queue: OwnerQueuedItem[]; canContinue?: boolean; lastFailure?: { reason: string; detail?: string }; context?: OwnerContextUsage; compaction?: OwnerCompactionState }
   | { type: "request"; request: OwnerRequest }
   | { type: "secret_request"; request: SecretRequest }
   | { type: "followup"; followup: Followup }
@@ -568,6 +601,8 @@ export interface AgentService {
   ownerStop?(): Promise<{ stopped: boolean }>;
   /** Resume the owner conversation after a stopped or failed run without adding a new user message. */
   ownerContinue?(): Promise<{ submissionId: string }>;
+  /** Summarize the earlier owner conversation now (manual compaction). */
+  ownerCompact?(): Promise<{ ok: true }>;
   /** Withdraw a single queued submission from the owner conversation's inbox. */
   ownerWithdraw?(submissionId: string): Promise<{ result: "aborted" | "already_placed" | "settled" | "not_found" }>;
   /** Live busy/queue/continue state of the owner conversation. */

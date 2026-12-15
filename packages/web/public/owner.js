@@ -6,6 +6,7 @@ import { openModal } from "./modal.js";
 import { hashFor } from "./router.js";
 import { viewHeader, composer, SEND_HINT, stage, skeleton, trace, mark, activityNode, followupList } from "./common.js";
 import { markdown } from "./md.js";
+import { compactionBanner, contextMeter } from "./context-meter.js";
 import { scrollKeeper } from "./scroll.js";
 import { requestCard, secretRequestCard } from "./requests.js";
 import { createFilePicker } from "./draft-dom.js";
@@ -431,6 +432,22 @@ export function ownerView(main) {
     }
   };
 
+  let compacting = false;
+  const compactNow = async () => {
+    if (compacting || S.ownerRun?.compaction?.active) return;
+    compacting = true;
+    renderContext();
+    renderLater();
+    try {
+      const res = await attempt(() => api.ownerCompact());
+      if (res?.ok) toast("Summarizing the earlier conversation…", "info");
+    } finally {
+      compacting = false;
+      renderContext();
+      renderLater();
+    }
+  };
+
   const continueRun = async () => {
     if (continuing || S.ownerBusy) return;
     continuing = true;
@@ -703,6 +720,15 @@ export function ownerView(main) {
     );
   };
 
+  const compactionNotice = () => {
+    const banner = compactionBanner(S.ownerRun?.compaction);
+    if (!banner) return null;
+    const retry = banner.retry
+      ? h("button.btn.sm", { type: "button", disabled: compacting, on: { click: () => void compactNow() } }, "Try again")
+      : null;
+    return h(`div.owner-continue.compaction-${banner.tone}`, { role: "status" }, h("span.owner-continue-text", null, banner.text), retry);
+  };
+
   const queueList = () => {
     const items = S.ownerRun?.queue ?? [];
     if (!items.length) return null;
@@ -736,7 +762,7 @@ export function ownerView(main) {
   };
 
   const renderLater = () =>
-    later.replaceChildren(...[...[...S.secretRequests.values()].filter(r => r.state === "pending").map(secretRequestCard), setup(), continueBanner(), queueList(), followupList("owner", { compact: true, title: "Spencer will check back" })].filter(Boolean));
+    later.replaceChildren(...[...[...S.secretRequests.values()].filter(r => r.state === "pending").map(secretRequestCard), setup(), compactionNotice(), continueBanner(), queueList(), followupList("owner", { compact: true, title: "Spencer will check back" })].filter(Boolean));
   const startFresh = h("button.btn.sm", { type: "button", on: { click: () => {
     const cancel = h("input", { type: "checkbox", checked: true });
     const confirm = h("button.btn.primary", { type: "button", on: { click: async () => {
@@ -747,7 +773,24 @@ export function ownerView(main) {
     } } }, "Start fresh");
     const modal = openModal({ title: "Start fresh", body: [h("p", null, "Start a fresh owner conversation. Bio, Work Brief, Memoir rules, channels, and MCP servers stay."), h("label", null, cancel, " Also cancel pending owner follow-ups")], footer: [h("button.btn", { type: "button", on: { click: () => modal.close() } }, "Cancel"), confirm] });
   } } }, "Start fresh");
-  main.append(viewHeader([headMark, h("div.title-stack", null, h("h1", null, "Spencer"), sub)], [startFresh]), st.el, later, comp.form);
+  const meterFill = h("span.context-meter-fill");
+  const meterLabel = h("span.context-meter-label");
+  const meter = h("span.context-meter", { hidden: true, role: "meter", "aria-label": "Context used" }, h("span.context-meter-bar", null, meterFill), meterLabel);
+  const compactBtn = h("button.btn.sm", { type: "button", title: "Summarize the earlier conversation now to free context", on: { click: () => void compactNow() } }, "Compact");
+  const renderContext = () => {
+    const view = contextMeter(S.ownerRun?.context);
+    meter.hidden = !view;
+    if (view) {
+      meter.dataset.level = view.level;
+      meter.title = view.title;
+      if (view.pct !== null) meter.setAttribute("aria-valuenow", String(view.pct));
+      meterFill.style.width = `${view.pct ?? 0}%`;
+      meterLabel.textContent = view.label;
+    }
+    compactBtn.disabled = compacting || !!S.ownerRun?.compaction?.active;
+  };
+  main.append(viewHeader([headMark, h("div.title-stack", null, h("h1", null, "Spencer"), sub)], [meter, compactBtn, startFresh]), st.el, later, comp.form);
+  renderContext();
   renderLater();
 
   let seen = 0;
@@ -864,7 +907,7 @@ export function ownerView(main) {
   const offs = [
     on("owner", () => (render(), renderBusy())),
     on("busy", () => (render(), renderBusy(), renderLater(), syncBusyControls())),
-    on("owner_queue", () => (renderLater(), syncBusyControls())),
+    on("owner_queue", () => (renderLater(), renderContext(), syncBusyControls())),
     on("followups", renderLater),
     on("secretRequests", renderLater),
     on("model", renderLater),

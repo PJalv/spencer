@@ -28,7 +28,7 @@ export const S = {
   owner: null, // OwnerItem[] once loaded
   ownerBusy: false,
   ownerBusySince: 0,
-  ownerRun: { busy: false, queue: [], canContinue: false, lastFailure: null },
+  ownerRun: { busy: false, queue: [], canContinue: false, lastFailure: null, context: null, compaction: null },
   wsUp: false,
   loaded: false,
   view: { name: "owner" }, // {name:"owner"} | {name:"channel", ch} | {name:"transfers"} | {name:"mcp"} | {name:"model"}
@@ -181,6 +181,8 @@ export function setOwnerQueue(ev) {
     queue,
     canContinue: !!ev?.canContinue,
     lastFailure: ev?.lastFailure ?? null,
+    context: ev?.context ?? null,
+    compaction: ev?.compaction ?? null,
   };
   emit("owner_queue");
 }

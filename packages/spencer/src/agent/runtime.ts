@@ -18,17 +18,25 @@ import { homedir } from "node:os";
 import { BACKGROUND_CONTEXT, withCancel } from "@earendil-works/chord/context";
 import type { Models, Message, AssistantMessage, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
 import {
+  AgentDoc,
   AssistantEntry,
+  CompactionTask,
+  DEFAULT_COMPACTION_POLICY,
   Harness,
   LiveDoc,
   ROOT_CONVERSATION_ID,
   createRegistry,
   defineExtension,
   defineTool,
+  hook,
+  type AgentState,
+  type CompactionHooks,
   type Conversation,
   type ConversationId,
   type EntryRecord,
   type Extension,
+  type HookApi,
+  type HookRegistration,
   type Registry,
   type SubmissionId,
   type ToolRegistration,
@@ -36,7 +44,8 @@ import {
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
-import type { OwnerAttachment, OwnerItem, OwnerQueuedItem, OwnerRunState } from "../contracts.ts";
+import type { OwnerAttachment, OwnerCompactionState, OwnerContextUsage, OwnerItem, OwnerQueuedItem, OwnerRunState } from "../contracts.ts";
+import { chunkParts, planSummary, rollingSummary, transcriptParts, viewTokens } from "./compaction.ts";
 
 // ------------------------------------------------------------------ public surface
 
@@ -118,6 +127,8 @@ export interface AgentRuntime {
   abortSubmission(key: string, submissionId: string): Promise<"aborted" | "already_placed" | "settled" | "not_found">;
   /** Live busy/queue/continue state for a watched conversation. */
   runState(key: string): OwnerRunState;
+  /** Start a compaction of the conversation now; its summary lands at once when idle, else at the next boundary. */
+  compact(key: string): Promise<void>;
   transcript(key: string, limit: number): Promise<OwnerItem[]>;
   watch(key: string, handlers: WatchHandlers): Promise<() => Promise<void>>;
   isBusy(key: string): boolean;
@@ -153,7 +164,11 @@ export class PiRuntime implements AgentRuntime {
   private log: (msg: string) => void;
   private harness: Harness | undefined;
   private registry: Registry = createRegistry();
-  private extension: Extension = defineExtension({ name: SPENCER_EXTENSION, tools: [] });
+  /** Summarizes a history too large for one summary request in parts (see compaction.ts). */
+  private compactionHook: HookRegistration = hook(CompactionTask, {
+    beforeCompact: (compaction, api, context) => this.beforeCompact(compaction, api, context),
+  } satisfies Partial<CompactionHooks>);
+  private extension: Extension = defineExtension({ name: SPENCER_EXTENSION, tools: [], hooks: [this.compactionHook] });
   private specs = new Map<string, ToolSpec>();
   private registrations = new Map<string, ToolRegistration>();
   private keySpecs = new Map<string, ToolSpec[]>();
@@ -163,6 +178,14 @@ export class PiRuntime implements AgentRuntime {
   private ensuring = new Map<string, Promise<ConversationId>>();
   private busy = new Map<string, boolean>();
   private state = new Map<string, OwnerRunState>();
+  /** Last measured context size per watched key. */
+  private usage = new Map<string, OwnerContextUsage>();
+  /** Spencer's own part of a running or failed compaction per key: progress of a summary in parts, and its error. */
+  private compacting = new Map<string, { parts?: { done: number; total: number }; error?: string }>();
+  /** Re-emit the run state of a watched key (after a measurement or progress outside pi-durable's documents). */
+  private refreshers = new Map<string, () => void>();
+  /** Per key: a measurement runs, and whether another one was asked for meanwhile. */
+  private measuring = new Map<string, { again: boolean }>();
   private waits = new Set<(reason?: unknown) => void>();
   private watches = new Set<() => Promise<void>>();
   private closed = false;
@@ -248,6 +271,8 @@ export class PiRuntime implements AgentRuntime {
     if (id !== undefined) this.convToKey.delete(id as number);
     this.busy.delete(key);
     this.state.delete(key);
+    this.usage.delete(key);
+    this.compacting.delete(key);
     this.allowed.delete(key);
     if (this.keySpecs.delete(key)) this.reinstall();
     this.opts.db.prepare("DELETE FROM agent_conversations WHERE key = ?").run(key);
@@ -268,6 +293,8 @@ export class PiRuntime implements AgentRuntime {
     if (this.keySpecs.delete(key)) this.reinstall();
     this.busy.delete(key);
     this.state.delete(key);
+    this.usage.delete(key);
+    this.compacting.delete(key);
     this.remember(key, conv.id);
     return String(conv.id);
   }
@@ -338,6 +365,8 @@ export class PiRuntime implements AgentRuntime {
       },
       BACKGROUND_CONTEXT,
     );
+    // Another model has another window.
+    if (this.refreshers.has(key)) this.remeasure(key);
   }
 
   /** Rebuild the "spencer" extension from the union of every conversation's tools; replaces it in place. */
@@ -362,7 +391,7 @@ export class PiRuntime implements AgentRuntime {
       }
     }
     if (!changed) return;
-    this.extension = defineExtension({ name: SPENCER_EXTENSION, tools: [...this.registrations.values()] });
+    this.extension = defineExtension({ name: SPENCER_EXTENSION, tools: [...this.registrations.values()], hooks: [this.compactionHook] });
     this.registry.install(this.extension);
   }
 
@@ -419,7 +448,138 @@ export class PiRuntime implements AgentRuntime {
   }
 
   runState(key: string): OwnerRunState {
-    return this.state.get(key) ?? { busy: this.busy.get(key) ?? false, queue: [] };
+    const base = this.state.get(key) ?? { busy: this.busy.get(key) ?? false, queue: [] };
+    return this.withExtras(key, base);
+  }
+
+  async compact(key: string): Promise<void> {
+    const conv = await this.conversation(key);
+    await conv.compact(undefined, BACKGROUND_CONTEXT);
+  }
+
+  /** `base` (from pi-durable's documents) plus the measured context size and Spencer's own compaction progress. */
+  private withExtras(key: string, base: OwnerRunState): OwnerRunState {
+    const out: OwnerRunState = { ...base };
+    const usage = this.usage.get(key);
+    if (usage) out.context = usage;
+    const mine = this.compacting.get(key);
+    if (out.compaction?.active && mine?.parts) out.compaction = { ...out.compaction, parts: mine.parts };
+    // pi-durable's built-in runs after Spencer's summary in parts failed, and its error ("hit the token limit") hides
+    // the real one.
+    if (out.compaction && !out.compaction.active && mine?.error) out.compaction = { ...out.compaction, failure: mine.error };
+    if (!out.compaction && mine?.parts) out.compaction = { active: true, parts: mine.parts };
+    else if (!out.compaction && mine?.error) out.compaction = { active: false, failure: mine.error };
+    return out;
+  }
+
+  /** Measure the context size of `key` again, then re-emit its run state; one measurement at a time per key. */
+  private remeasure(key: string): void {
+    const running = this.measuring.get(key);
+    if (running) {
+      running.again = true;
+      return;
+    }
+    const slot = { again: false };
+    this.measuring.set(key, slot);
+    void (async () => {
+      try {
+        do {
+          slot.again = false;
+          const usage = await this.measure(key);
+          if (this.closed) return;
+          if (usage) this.usage.set(key, usage);
+          else this.usage.delete(key);
+          this.refreshers.get(key)?.();
+        } while (slot.again && !this.closed);
+      } catch (e) {
+        if (!this.closed) this.log(`context measurement for ${key} failed: ${errText(e)}`);
+      } finally {
+        this.measuring.delete(key);
+      }
+    })();
+  }
+
+  private async measure(key: string): Promise<OwnerContextUsage | undefined> {
+    const conv = await this.conversation(key);
+    const agent = await conv.agent(BACKGROUND_CONTEXT);
+    const ref = agent.model;
+    if (!ref) return undefined;
+    const view = await conv.context(BACKGROUND_CONTEXT);
+    const model = this.opts.models().getModel(ref.provider, ref.modelId);
+    const window = model?.contextWindow ?? 0;
+    const reserve = (agent.compaction?.reserveTokens as number | undefined) ?? DEFAULT_COMPACTION_POLICY.reserveTokens;
+    return {
+      tokens: viewTokens(view as never),
+      window,
+      compactAt: window > 0 ? Math.max(0, window - reserve) : 0,
+      model: `${ref.provider}/${ref.modelId}`,
+    };
+  }
+
+  /**
+   * pi-durable's `beforeCompact` hook. The built-in summarizer sends the whole prefix in one request; when that does not
+   * fit the conversation's model, summarize it here in parts instead. Returning `undefined` lets the built-in run.
+   */
+  private async beforeCompact(
+    compaction: Parameters<CompactionHooks["beforeCompact"]>[0],
+    api: HookApi,
+    context: Parameters<CompactionHooks["beforeCompact"]>[2],
+  ): Promise<{ summary: string } | undefined> {
+    const key = this.convToKey.get(api.conversationId as number);
+    const agent = (await api.snapshot(AgentDoc, api.conversationId, context)) as AgentState | undefined;
+    const ref = agent?.model;
+    const model = ref ? api.models.getModel(ref.provider, ref.modelId) : undefined;
+    if (!ref || !model) return undefined;
+    const parts = transcriptParts(compaction.messages);
+    const plan = planSummary(model, parts, compaction.instructions);
+    if (plan.fits) {
+      if (key) this.compacting.delete(key);
+      return undefined;
+    }
+    const name = `${ref.provider}/${ref.modelId}`;
+    if (plan.chunkBudget < 2000) {
+      const error = `The history to summarize (about ${fmtTokens(plan.inputTokens)} tokens) is too large for ${name}, whose context window (${fmtTokens(model.contextWindow)} tokens) leaves no room to summarize it in parts.`;
+      if (key) this.compacting.set(key, { error });
+      this.log(`compaction: ${error}`);
+      return undefined;
+    }
+    const chunks = chunkParts(parts, plan.chunkBudget);
+    this.log(
+      `compaction: about ${fmtTokens(plan.inputTokens)} tokens of history do not fit one ${name} request (window ${fmtTokens(model.contextWindow)}); summarizing in ${chunks.length} parts`,
+    );
+    const progress = (done: number, total: number) => {
+      if (!key) return;
+      this.compacting.set(key, { parts: { done, total } });
+      this.refreshers.get(key)?.();
+    };
+    const memoName = (i: number) => `spencer.summary:${name}:${compaction.firstKept}:${chunks.length}:${i}`;
+    try {
+      const summary = await rollingSummary({
+        models: api.models,
+        model,
+        chunks,
+        outputTokens: plan.outputTokens,
+        ...(compaction.instructions ? { instructions: compaction.instructions } : {}),
+        ...(context.abortSignal ? { signal: context.abortSignal } : {}),
+        memo: async (i, value) =>
+          value === undefined ? await api.memo<string>(memoName(i), context) : await api.memo<string>(memoName(i), value, context),
+        onProgress: progress,
+      });
+      if (key) this.compacting.delete(key);
+      return { summary };
+    } catch (e) {
+      if (context.abortSignal?.aborted) {
+        if (key) this.compacting.delete(key);
+        throw e;
+      }
+      const error = `Summarizing the history in ${chunks.length} parts with ${name} failed: ${errText(e)}`;
+      this.log(`compaction: ${error}`);
+      if (key) {
+        this.compacting.set(key, { error });
+        this.refreshers.get(key)?.();
+      }
+      return undefined;
+    }
   }
 
   async appendNote(key: string, note: NoteInput): Promise<void> {
@@ -479,16 +639,29 @@ export class PiRuntime implements AgentRuntime {
     const watch = await conv.watch(BACKGROUND_CONTEXT);
     let last = maxId(watch.value.entries);
     let runState = extractRunState(watch.value);
-    let lastStateJson = JSON.stringify(runState);
+    let lastStateJson = JSON.stringify(this.withExtras(key, runState));
     this.busy.set(key, runState.busy);
     this.state.set(key, runState);
+    let stopped = false;
+    const emit = () => {
+      if (stopped) return;
+      const full = this.withExtras(key, runState);
+      const json = JSON.stringify(full);
+      if (json === lastStateJson) return;
+      lastStateJson = json;
+      handlers.onState?.(full);
+    };
+    this.refreshers.set(key, emit);
     watch.start(async (call) => {
       if (call.kind !== "value") return;
       const fresh = call.value.entries.filter((e) => (e.id as number) > last);
+      let changedContext = false;
       if (fresh.length) {
         last = maxId(fresh);
         const items = fresh.flatMap(entryItems);
         if (items.length) handlers.onItems?.(items);
+        // A model answer measures the context anew; a summary or a reset replaces it.
+        changedContext = fresh.some((e) => e.kind === "pi.assistant" || e.kind === "pi.compaction" || e.kind === "pi.reset");
       }
       const nextState = extractRunState(call.value);
       const prevBusy = runState.busy;
@@ -496,16 +669,16 @@ export class PiRuntime implements AgentRuntime {
       this.busy.set(key, nextState.busy);
       this.state.set(key, nextState);
       if (nextState.busy !== prevBusy) handlers.onBusy?.(nextState.busy);
-      const nextJson = JSON.stringify(nextState);
-      if (nextJson !== lastStateJson) {
-        lastStateJson = nextJson;
-        handlers.onState?.(nextState);
-      }
+      // A compaction that produced a summary clears Spencer's own error and progress with it.
+      if (!nextState.compaction && !this.compacting.get(key)?.parts) this.compacting.delete(key);
+      emit();
+      if (changedContext) this.remeasure(key);
     });
-    let stopped = false;
+    this.remeasure(key);
     const stop = async () => {
       if (stopped) return;
       stopped = true;
+      if (this.refreshers.get(key) === emit) this.refreshers.delete(key);
       this.watches.delete(stop);
       await watch.stop();
     };
@@ -605,12 +778,40 @@ function extractRunState(view: { docs: Record<string, any> }): OwnerRunState {
   const lastFailure = !busy && rf && typeof rf.reason === "string"
     ? { reason: String(rf.reason), ...(typeof rf.detail === "string" && rf.detail ? { detail: short(rf.detail, 200) } : {}) }
     : undefined;
+  const compaction = liveCompaction(live);
   return {
     busy,
     queue,
     ...(canContinue ? { canContinue: true } : {}),
     ...(lastFailure ? { lastFailure } : {}),
+    ...(compaction ? { compaction } : {}),
   };
+}
+
+/** The newest running compaction, else the newest failed one, from `pi.live`. */
+function liveCompaction(live: any): OwnerCompactionState | undefined {
+  const running = Array.isArray(live?.compactions) ? live.compactions.at(-1) : undefined;
+  if (running && typeof running === "object") {
+    return {
+      active: true,
+      ...(typeof running.trigger === "string" ? { trigger: running.trigger } : {}),
+      blocking: running.blocking === true,
+      ...(Number.isSafeInteger(running.attempt) ? { attempt: running.attempt } : {}),
+      ...(running.retry && typeof running.retry.at === "number"
+        ? { retryAt: running.retry.at, retryError: short(String(running.retry.error ?? ""), 300) }
+        : {}),
+    };
+  }
+  const failed = live?.compactionFailure;
+  if (failed && typeof failed === "object" && typeof failed.error === "string") {
+    return { active: false, ...(typeof failed.trigger === "string" ? { trigger: failed.trigger } : {}), failure: short(failed.error, 500) };
+  }
+  return undefined;
+}
+
+function fmtTokens(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return "0";
+  return n >= 1_000_000 ? `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(Math.round(n));
 }
 
 function short(s: string, n = 500): string {
@@ -661,8 +862,11 @@ function entryItems(e: EntryRecord): OwnerItem[] {
       const tr = msg as ToolResultMessage;
       return [{ id, role: "tool", toolName: tr.toolName, text: short(contentText(tr.content)), ts, isError: tr.isError }];
     }
-    case "pi.compaction":
-      return [{ id, role: "note", text: "(earlier conversation summarized)", ts }];
+    case "pi.compaction": {
+      const reason = (e.data as { reason?: unknown } | null)?.reason;
+      const why = reason === "manual" ? "on request" : reason === "overflow" ? "after the model reported a full context" : "to make room";
+      return [{ id, role: "note", kind: "compaction", text: `Earlier conversation summarized ${why}.`, ts }];
+    }
     default: {
       // Our own kinds: notes, peer messages, errors.
       const d = (e.data ?? {}) as { text?: string; ts?: number; isError?: boolean; untrusted?: boolean; request?: string; role?: OwnerItem["role"]; kind?: string; fullText?: string };
