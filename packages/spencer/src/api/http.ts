@@ -573,6 +573,12 @@ export class ApiServer {
       return await agent.ownerStop();
     }
 
+    if (p === "/api/owner/compact" && method === "POST") {
+      const agent = b.agent();
+      if (!agent.ownerCompact) throw new HttpError(404, "not supported");
+      return await agent.ownerCompact();
+    }
+
     if (p === "/api/owner/continue" && method === "POST") {
       const agent = b.agent();
       if (!agent.ownerContinue) throw new HttpError(404, "not supported");

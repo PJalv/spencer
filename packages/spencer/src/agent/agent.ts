@@ -691,6 +691,8 @@ export class SpencerAgent implements AgentService {
           queue: state.queue,
           ...(state.canContinue ? { canContinue: true } : {}),
           ...(state.lastFailure ? { lastFailure: state.lastFailure } : {}),
+          ...(state.context ? { context: state.context } : {}),
+          ...(state.compaction ? { compaction: state.compaction } : {}),
         }),
     });
   }
@@ -2465,9 +2467,12 @@ export class SpencerAgent implements AgentService {
         if (answer.status === "done" || this.stopping) return;
         // User-initiated stop / withdrawal or empty continue should not print an error bubble.
         if (answer.reason === "aborted" || answer.reason.startsWith("aborted:") || answer.reason === "withdrawn" || answer.reason === "nothing_to_answer") return;
+        const compaction = answer.reason.includes("Compaction failed") ? rt.runState(OWNER_KEY).compaction : undefined;
         const why = answer.reason.startsWith("no_model")
           ? `No model is available: ${this.models?.error() ?? "check the model settings in config.json"}.`
-          : `The model could not answer (${answer.reason}).${this.models?.error() ? ` ${this.models.error()}.` : ""}`;
+          : compaction?.failure && !answer.reason.includes(compaction.failure)
+            ? `The model could not answer: the earlier conversation could not be summarized to make room. ${compaction.failure}`
+            : `The model could not answer (${answer.reason}).${this.models?.error() ? ` ${this.models.error()}.` : ""}`;
         await rt.appendNote(OWNER_KEY, { kind: "spencer.error", data: { text: why, ts: Date.now(), isError: true, role: "assistant" } });
       })
       .catch((e) => {
@@ -2483,6 +2488,12 @@ export class SpencerAgent implements AgentService {
     const wasActive = state.busy || state.queue.length > 0;
     await rt.abort(OWNER_KEY);
     return { stopped: wasActive };
+  }
+
+  /** Summarize the earlier owner conversation now (manual compaction). */
+  async ownerCompact(): Promise<{ ok: true }> {
+    await this.rt().compact(OWNER_KEY);
+    return { ok: true };
   }
 
   async ownerContinue(): Promise<{ submissionId: string }> {

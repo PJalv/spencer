@@ -1578,6 +1578,61 @@ details[open] > summary > .icon:last-child,
   gap: 5px;
   flex: none;
 }
+.owner-continue.compaction-busy {
+  color: var(--ink-2);
+  background: var(--accent-soft);
+  border-color: var(--line);
+}
+.owner-continue.compaction-bad {
+  color: var(--ink);
+  background: var(--bad-soft);
+  border-color: var(--bad);
+}
+
+/* owner context meter (view header) */
+.context-meter {
+  margin-right: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+  white-space: nowrap;
+  cursor: default;
+}
+.context-meter[hidden] {
+  display: none;
+}
+.context-meter-bar {
+  position: relative;
+  width: 72px;
+  height: 6px;
+  overflow: hidden;
+  background: var(--sunken);
+  border-radius: 999px;
+}
+.context-meter-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--accent);
+  border-radius: inherit;
+  transition: width 0.3s ease;
+}
+.context-meter[data-level="warn"] .context-meter-fill {
+  background: var(--attn);
+}
+.context-meter[data-level="full"] .context-meter-fill {
+  background: var(--bad);
+}
+.context-meter[data-level="full"] {
+  color: var(--bad);
+}
+@media (max-width: 720px) {
+  .context-meter-label {
+    display: none;
+  }
+}
 .owner-queue {
   margin: 0 0 8px;
 }

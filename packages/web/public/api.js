@@ -65,6 +65,7 @@ export const api = {
   ownerSend: (text, attachments = [], requestId, mode) => request("POST", "/api/owner/messages", { text, attachments, ...(requestId ? { requestId } : {}), ...(mode ? { mode } : {}) }),
   ownerStop: () => request("POST", "/api/owner/stop"),
   ownerContinue: () => request("POST", "/api/owner/continue"),
+  ownerCompact: () => request("POST", "/api/owner/compact"),
   ownerWithdraw: (id) => request("DELETE", `/api/owner/queue/${enc(id)}`),
   uploadOwnerFile: (file, uploadId, onProgress) => new Promise((resolve, reject) => {
     const params = new URLSearchParams({ name: file.name, uploadId });
